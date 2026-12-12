@@ -400,6 +400,7 @@ private struct MenuBarMetricTile: View {
     let metric: MenuBarMetric
     @AppStorage private var shown: Bool
     @AppStorage(DefaultsKey.menuBarMemoryStyle) private var memoryStyle = "percent"
+    @AppStorage(DefaultsKey.menuBarMemorySource) private var memorySource = MemoryMenuBarSource.usage.rawValue
     @AppStorage(DefaultsKey.menuBarNetworkUploadFirst) private var uploadFirst = false
     @AppStorage(DiskMenuBarStyle.defaultsKey) private var diskStyle = DiskMenuBarStyle.percent
 
@@ -417,6 +418,9 @@ private struct MenuBarMetricTile: View {
     private var optionsSummary: String {
         switch metric {
         case .memory:
+            if Defaults.sanitizedMenuBarMemorySource(memorySource) == MemoryMenuBarSource.pressure.rawValue {
+                return FeatureStrings.memoryPressure(l10n.language).pressure
+            }
             return Defaults.sanitizedMenuBarMemoryStyle(memoryStyle) != "percent"
                 ? l10n.s.monitorMemoryPressureDot : FeatureStrings.mouseClickDebounce(l10n.language).moreOptions
         case .network: return uploadFirst ? "↑ ↓" : "↓ ↑"
@@ -433,12 +437,26 @@ private struct MenuBarMetricTile: View {
     private var options: AnyView? {
         switch metric {
         case .memory:
-            return AnyView(MonitorTokenOption(
-                symbol: "circle.fill",
-                title: l10n.s.monitorMemoryPressureDot,
-                tint: PanelMetricColor.green(for: colorScheme),
-                isOn: Binding(get: { Defaults.sanitizedMenuBarMemoryStyle(memoryStyle) != "percent" },
-                              set: { memoryStyle = $0 ? "both" : "percent" })))
+            let strings = FeatureStrings.memoryPressure(l10n.language)
+            let source = Binding(get: { Defaults.sanitizedMenuBarMemorySource(memorySource) },
+                                 set: { memorySource = $0 })
+            // Pressure always carries the kernel's level as color, so the
+            // separate dot only belongs to the usage reading.
+            return AnyView(VStack(alignment: .leading, spacing: 6) {
+                Picker(strings.menuBarShows, selection: source) {
+                    Text(strings.usage).tag(MemoryMenuBarSource.usage.rawValue)
+                    Text(strings.pressure).tag(MemoryMenuBarSource.pressure.rawValue)
+                }
+                .pickerStyle(.menu)
+                if source.wrappedValue == MemoryMenuBarSource.usage.rawValue {
+                    MonitorTokenOption(
+                        symbol: "circle.fill",
+                        title: l10n.s.monitorMemoryPressureDot,
+                        tint: PanelMetricColor.green(for: colorScheme),
+                        isOn: Binding(get: { Defaults.sanitizedMenuBarMemoryStyle(memoryStyle) != "percent" },
+                                      set: { memoryStyle = $0 ? "both" : "percent" }))
+                }
+            })
         case .network:
             return AnyView(MonitorTokenOption(symbol: "arrow.up.arrow.down",
                                                  title: l10n.s.monitorNetworkUploadFirst,

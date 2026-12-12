@@ -20,6 +20,17 @@ enum MemoryPressure {
         default: self = .unknown
         }
     }
+
+    /// The menu bar gauge colors pressure by the kernel's own level instead
+    /// of the generic usage thresholds; with no level it falls back to them.
+    var usageBarLevel: MenuBarUsageBarSupport.Level? {
+        switch self {
+        case .normal: return .normal
+        case .warning: return .elevated
+        case .critical: return .critical
+        case .unknown: return nil
+        }
+    }
 }
 
 /// One refresh tick of the system monitor. Optionals stay nil when a reading
@@ -50,6 +61,9 @@ struct SystemSnapshot {
     var memoryCached: UInt64?
     var memorySwapUsed: UInt64?
     var memoryPressure: MemoryPressure = .unknown
+    /// 0...1, from `kern.memorystatus_level` (memory available before
+    /// pressure). Nil when the kernel gives no reading, never a stand-in 0.
+    var memoryPressureFraction: Double?
     var fanSpeeds: [Double] = []
 
     // Network
@@ -546,6 +560,7 @@ final class SystemMonitor: ObservableObject {
         var cached: UInt64
         var swapUsed: UInt64?
         var pressure: MemoryPressure
+        var pressureFraction: Double?
         var updatedAt: TimeInterval
         var missedSamples: Int
     }
@@ -822,6 +837,7 @@ final class SystemMonitor: ObservableObject {
                     next.memoryCached = memory.cached
                     next.memorySwapUsed = memory.swapUsed
                     next.memoryPressure = memory.pressure
+                    next.memoryPressureFraction = memory.pressureFraction
                     if isFresh, memory.total > 0 {
                         self.memoryHistory.push(Double(memory.used) / Double(memory.total))
                         self.memoryAppHistory.push(Double(memory.appUsed) / Double(memory.total))
@@ -1024,6 +1040,7 @@ final class SystemMonitor: ObservableObject {
 
     private func stabilizedMemoryReading(now: TimeInterval) -> (CachedMemoryReading, isFresh: Bool)? {
         let pressure = Self.readMemoryPressure()
+        let pressureFraction = Self.readMemoryPressureFraction()
         if let memory = SystemInfo.memoryUsage(), memory.total > 0 {
             let swapUsed = memory.swapUsed ?? memoryCache?.swapUsed
             let stablePressure: MemoryPressure
@@ -1040,6 +1057,7 @@ final class SystemMonitor: ObservableObject {
                                               cached: memory.cached,
                                               swapUsed: swapUsed,
                                               pressure: stablePressure,
+                                              pressureFraction: pressureFraction,
                                               updatedAt: now,
                                               missedSamples: 0)
             memoryCache = reading
@@ -1059,6 +1077,7 @@ final class SystemMonitor: ObservableObject {
         case .unknown:
             break
         }
+        if let pressureFraction { held.pressureFraction = pressureFraction }
         memoryCache = held
         return (held, false)
     }
@@ -1249,5 +1268,16 @@ final class SystemMonitor: ObservableObject {
             return .unknown
         }
         return MemoryPressure(kernelLevel: level)
+    }
+
+    /// `kern.memorystatus_level` is the percentage of memory available before
+    /// pressure; on Ares (Intel) it fell from 60 to 24 under load while the
+    /// level above went normal, warning (~32) and critical (~25).
+    private static func readMemoryPressureFraction() -> Double? {
+        var available: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_level", &available, &size, nil, 0) == 0,
+              size == MemoryLayout<Int32>.size else { return nil }
+        return MetricFormat.memoryPressureFraction(availablePercent: available)
     }
 }

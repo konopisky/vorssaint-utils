@@ -37,6 +37,7 @@ struct MenuBarMetricsPreview: View {
     @AppStorage(DefaultsKey.menuBarLabelStyle) private var labelStyle = "compact"
     @AppStorage(DefaultsKey.menuBarNetworkUploadFirst) private var networkUploadFirst = false
     @AppStorage(DefaultsKey.menuBarMemoryStyle) private var memoryStyle = "percent"
+    @AppStorage(DefaultsKey.menuBarMemorySource) private var memorySource = "usage"
     @AppStorage(DefaultsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.celsius.rawValue
     @AppStorage(DefaultsKey.networkSpeedUnit) private var networkSpeedUnit = NetworkSpeedUnit.bytes
     @AppStorage(DefaultsKey.menuBarMetricSpacing) private var metricSpacing = "standard"
@@ -56,6 +57,7 @@ struct MenuBarMetricsPreview: View {
         let _ = labelStyle
         let _ = networkUploadFirst
         let _ = memoryStyle
+        let _ = memorySource
         let _ = diskStyle
         let _ = temperatureUnit
         let _ = networkSpeedUnit
@@ -171,11 +173,12 @@ struct MenuBarMetricsPreview: View {
                         style: style,
                         pressure: pressure,
                         warning: warning)
-        case let .usageBarBlock(label, fraction, style, pressure):
+        case let .usageBarBlock(label, fraction, style, pressure, level):
             usageBarBlock(label: label,
                           fraction: fraction,
                           style: style,
-                          pressure: pressure)
+                          pressure: pressure,
+                          level: level)
         case let .networkBlock(down, up, style):
             let rows = networkUploadFirst ? [("↑", up), ("↓", down)] : [("↓", down), ("↑", up)]
             VStack(alignment: .trailing, spacing: -0.6) {
@@ -266,7 +269,8 @@ struct MenuBarMetricsPreview: View {
     private func usageBarBlock(label: String,
                                fraction: Double?,
                                style: MenuBarBlockStyle,
-                               pressure: MemoryPressure?) -> some View {
+                               pressure: MemoryPressure?,
+                               level: MenuBarUsageBarSupport.Level?) -> some View {
         let size = MenuBarRenderer.usageBarSize(style: style, showsPressure: pressure != nil)
         let barWidth: CGFloat = style == .readable ? 10 : 9
         let barHeight: CGFloat = style == .readable ? 20 : 18
@@ -297,7 +301,7 @@ struct MenuBarMetricsPreview: View {
                     .stroke(Color.white, lineWidth: 1.15)
                 if let clamped, clamped > 0 {
                     RoundedRectangle(cornerRadius: 1.2, style: .continuous)
-                        .fill(usageBarColor(for: clamped))
+                        .fill(usageBarColor(for: clamped, level: level))
                         .frame(width: barWidth - 4.2,
                                height: max(1, innerHeight * clamped))
                         .padding(.bottom, 2.1)
@@ -314,8 +318,8 @@ struct MenuBarMetricsPreview: View {
         .fixedSize(horizontal: true, vertical: true)
     }
 
-    private func usageBarColor(for fraction: Double) -> Color {
-        let level = MenuBarUsageBarSupport.currentLevel(for: fraction)
+    private func usageBarColor(for fraction: Double, level: MenuBarUsageBarSupport.Level?) -> Color {
+        let level = level ?? MenuBarUsageBarSupport.currentLevel(for: fraction)
         let hex = MenuBarUsageBarSupport.currentColorHex(for: level)
         let rgb = MenuBarUsageBarSupport.rgb(for: hex,
                                              fallback: MenuBarUsageBarSupport.defaultNormalColor)

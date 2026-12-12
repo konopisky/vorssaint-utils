@@ -210,7 +210,10 @@ enum MenuBarSegment {
     case largeSymbol(String)
     case metricBlock(label: String, value: String, minimumValue: String, style: MenuBarBlockStyle,
                      pressure: MemoryPressure?, warning: BatteryWarning = .none)
-    case usageBarBlock(label: String, fraction: Double?, style: MenuBarBlockStyle, pressure: MemoryPressure?)
+    /// `level` overrides the fill color the usage thresholds would pick,
+    /// for a reading whose source has its own verdict (memory pressure).
+    case usageBarBlock(label: String, fraction: Double?, style: MenuBarBlockStyle, pressure: MemoryPressure?,
+                       level: MenuBarUsageBarSupport.Level? = nil)
     case networkBlock(down: String, up: String, style: MenuBarBlockStyle)
     case diskActivityBlock(read: String, write: String, style: MenuBarBlockStyle)
     case batteryBlock(percent: Int, isCharging: Bool, externalConnected: Bool,
@@ -463,10 +466,29 @@ enum MenuBarRenderer {
                     }
                 }
             case .memory:
+                if MemoryMenuBarSource.current == .pressure {
+                    // The kernel's verdict colors the reading: the gauge fill
+                    // in bars, the dot next to the value in values.
+                    let fraction = snapshot.memoryPressureFraction
+                    if usesBars {
+                        groups.append([.usageBarBlock(label: MemoryMenuBarSource.pressure.label,
+                                                      fraction: fraction,
+                                                      style: style,
+                                                      pressure: nil,
+                                                      level: snapshot.memoryPressure.usageBarLevel)])
+                    } else {
+                        groups.append([.metricBlock(label: MemoryMenuBarSource.pressure.label,
+                                                    value: MetricFormat.menuBarMemoryPressurePercent(fraction),
+                                                    minimumValue: "100%",
+                                                    style: style,
+                                                    pressure: snapshot.memoryPressure)])
+                    }
+                    break
+                }
                 let memoryStyle = MemoryMenuBarStyle.current
                 let memoryValue = MonitorMemoryMetric.current.value(in: snapshot)
                 if usesBars {
-                    groups.append([.usageBarBlock(label: "RAM",
+                    groups.append([.usageBarBlock(label: MemoryMenuBarSource.usage.label,
                                                   fraction: MenuBarUsageBarSupport.memoryFraction(used: memoryValue,
                                                                                                   total: snapshot.memoryTotal),
                                                   style: style,
@@ -475,7 +497,7 @@ enum MenuBarRenderer {
                     let value = memoryStyle.showsPercent
                         ? MetricFormat.menuBarMemoryPercent(used: memoryValue, total: snapshot.memoryTotal)
                         : ""
-                    groups.append([.metricBlock(label: "RAM",
+                    groups.append([.metricBlock(label: MemoryMenuBarSource.usage.label,
                                                 value: value,
                                                 minimumValue: memoryStyle.showsPercent ? "100%" : "",
                                                 style: style,
@@ -680,7 +702,7 @@ enum MenuBarRenderer {
         case (_, .cpu), (_, .gpu):
             return 11      // symbol + " CPU 100%"
         case (_, .memory):
-            return MemoryMenuBarStyle.current.showsDot ? 13 : 11
+            return MemoryMenuBarStyle.current.showsDot || MemoryMenuBarSource.current == .pressure ? 13 : 11
         case (_, .cpuTemperature), (_, .gpuTemperature), (_, .batteryTemperature):
             return 11      // symbol + " CPU 999°" / " GPU 999°" / " BAT 999°"
         case (_, .peripheralBattery):
@@ -756,11 +778,12 @@ enum MenuBarRenderer {
                                                     style: style,
                                                     pressure: pressure,
                                                     warning: warning))
-            case let .usageBarBlock(label, fraction, style, pressure):
+            case let .usageBarBlock(label, fraction, style, pressure, level):
                 result.append(usageBarBlockAttachment(label: label,
                                                       fraction: fraction,
                                                       style: style,
-                                                      pressure: pressure))
+                                                      pressure: pressure,
+                                                      level: level))
             case let .networkBlock(down, up, style):
                 result.append(networkBlockAttachment(down: down, up: up, style: style))
             case let .diskActivityBlock(read, write, style):
@@ -832,11 +855,13 @@ enum MenuBarRenderer {
     private static func usageBarBlockAttachment(label: String,
                                                 fraction: Double?,
                                                 style: MenuBarBlockStyle,
-                                                pressure: MemoryPressure?) -> NSAttributedString {
+                                                pressure: MemoryPressure?,
+                                                level: MenuBarUsageBarSupport.Level?) -> NSAttributedString {
         let image = usageBarBlockImage(label: label,
                                        fraction: fraction,
                                        style: style,
-                                       pressure: pressure)
+                                       pressure: pressure,
+                                       level: level)
         let attachment = NSTextAttachment()
         attachment.image = image
         // The gauge outline fills the image symmetrically, so the offset
@@ -954,11 +979,12 @@ enum MenuBarRenderer {
     private static func usageBarBlockImage(label: String,
                                            fraction: Double?,
                                            style: MenuBarBlockStyle,
-                                           pressure: MemoryPressure?) -> NSImage {
+                                           pressure: MemoryPressure?,
+                                           level: MenuBarUsageBarSupport.Level?) -> NSImage {
         let innerSteps = style == .readable ? 17 : 15
         let fillLevel = fraction.map { MenuBarUsageBarSupport.fillLevel(for: $0, steps: innerSteps) }
         let fillColorHex = fraction.map {
-            MenuBarUsageBarSupport.currentColorHex(for: MenuBarUsageBarSupport.currentLevel(for: $0))
+            MenuBarUsageBarSupport.currentColorHex(for: level ?? MenuBarUsageBarSupport.currentLevel(for: $0))
         } ?? "missing"
         let pressureKey = pressure.map(String.init(describing:)) ?? "none"
         let levelKey = fillLevel.map(String.init) ?? "missing"

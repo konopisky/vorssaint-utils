@@ -149,6 +149,22 @@ enum MetricFormat {
         return percent(Double(used) / Double(total))
     }
 
+    /// Memory pressure as a 0...1 fraction from `kern.memorystatus_level`,
+    /// the percentage of memory the kernel still counts as available before
+    /// pressure. Anything outside 0...100 is not a reading, so the caller
+    /// shows nothing instead of a made-up 0 or 100.
+    static func memoryPressureFraction(availablePercent: Int32) -> Double? {
+        guard (0...100).contains(availablePercent) else { return nil }
+        return Double(100 - availablePercent) / 100
+    }
+
+    /// The pressure value keeps its slot like the usage value: "--%" while
+    /// the kernel gives no reading, never "0%".
+    static func menuBarMemoryPressurePercent(_ fraction: Double?) -> String {
+        guard let fraction, fraction.isFinite else { return "--%" }
+        return percent(fraction)
+    }
+
     // MARK: Byte sizes
 
     /// Splits a byte count into a human value + unit, base-1024.

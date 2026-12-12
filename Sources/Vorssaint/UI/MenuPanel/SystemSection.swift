@@ -577,7 +577,8 @@ struct SystemSection: View {
             Text(l10n.s.memoryPressure)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
-            PressureIndicator(pressure: monitor.snapshot.memoryPressure)
+            PressureIndicator(pressure: monitor.snapshot.memoryPressure,
+                              fraction: monitor.snapshot.memoryPressureFraction)
             Spacer()
             let memoryValue = MonitorMemoryMetric.current.value(in: monitor.snapshot)
             if let used = memoryValue, let total = monitor.snapshot.memoryTotal {
@@ -669,6 +670,8 @@ struct PressureIndicator: View {
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.colorScheme) private var colorScheme
     let pressure: MemoryPressure
+    /// The kernel's continuous pressure, shown after the level when known.
+    var fraction: Double?
 
     var body: some View {
         HStack(spacing: 5) {
@@ -679,6 +682,12 @@ struct PressureIndicator: View {
             Text(label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(color)
+            if let fraction {
+                Text(MetricFormat.percent(fraction))
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(color)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)

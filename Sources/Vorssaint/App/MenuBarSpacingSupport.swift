@@ -31,6 +31,27 @@ enum MenuBarMetricAppearance: String, CaseIterable {
     }
 }
 
+/// What the menu bar's memory reading measures: the share of RAM in use
+/// (the default), or the kernel's memory pressure. The labels differ so the
+/// two are never read as the same number.
+enum MemoryMenuBarSource: String, CaseIterable {
+    case usage, pressure
+
+    static var current: MemoryMenuBarSource { current(in: .standard) }
+
+    static func current(in defaults: UserDefaults) -> MemoryMenuBarSource {
+        let raw = defaults.string(forKey: DefaultsKey.menuBarMemorySource) ?? ""
+        return MemoryMenuBarSource(rawValue: Defaults.sanitizedMenuBarMemorySource(raw)) ?? .usage
+    }
+
+    var label: String {
+        switch self {
+        case .usage: return "RAM"
+        case .pressure: return "PRS"
+        }
+    }
+}
+
 enum MenuBarUsageBarSupport {
     static let defaultNormalColor = "#64D2FF"
     static let defaultElevatedColor = "#FFD60A"

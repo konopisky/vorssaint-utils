@@ -2189,6 +2189,39 @@ def main():
                         "    static func nsColor(for pressure:", "    private static func temperatureCompact(",
                         "    private static func temperatureLabel(", "    private static func combinedComponentValue("])
           + "}\n")
+    # The memory branch alone, verbatim: which reading, label, value and
+    # color the RAM block gets for each source, appearance and kernel state.
+    memory_segments = declaration(renderer, "    private static func blockSegments(")
+    prefix, switch, cases = memory_segments.partition("            switch metric {\n")
+    _, memory_case, rest = cases.partition("            case .memory:\n")
+    memory_body, next_case, _ = rest.partition("            case .network:\n")
+    if not switch or not memory_case or not next_case:
+        raise ValueError("Expected the memory branch in blockSegments")
+    for line in ["        let combineTemperatures = appearance.allowsCombinedTemperatures\n",
+                 "            && UserDefaults.standard.bool(forKey: DefaultsKey.menuBarCombineTemperatures)\n",
+                 "        let enabled = Set(metrics)\n", "        var renderedCPU = false\n",
+                 "        var renderedGPU = false\n", "        var renderedBattery = false\n"]:
+        if line not in prefix:
+            raise ValueError("Expected the unrelated state in blockSegments")
+        prefix = prefix.replace(line, "")
+    if "MemoryMenuBarSource.current " not in memory_body:
+        raise ValueError("Expected the memory branch to read its source from defaults")
+    memory_segments = (prefix + switch + memory_case + memory_body
+                       + "            default:\n                break\n"
+                       + "            }\n        }\n        return blockJoined(groups, style: style)\n    }\n#sourceLocation()\n")
+    write("MenuBarMemorySource.swift", "import AppKit\nextension MenuBarMemorySourceTests {\n"
+          + declaration("Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift", "enum MemoryPressure {")
+          + declaration(renderer, "enum MenuBarSegment {")
+          + declaration(renderer, "enum MenuBarBlockStyle {")
+          + "".join(declaration(source, prefix).replace("UserDefaults.standard", "ReviewDefaults.current!")
+                    for source, prefix in [(spacing, "enum MenuBarMetricAppearance:"),
+                                           (renderer, "enum MemoryMenuBarStyle:"),
+                                           (renderer, "enum MonitorMemoryMetric:")])
+          + "}\nextension MenuBarMemorySourceTests.Renderer {\n"
+          + memory_segments.replace("private static", "static")
+              .replace("UserDefaults.standard", "ReviewDefaults.current!")
+              .replace("MemoryMenuBarSource.current ", "MemoryMenuBarSource.current(in: ReviewDefaults.current!) ")
+          + "}\n")
     metric_cases = "\n".join(line for line in declaration(metric_view, "enum MetricDetailKind:").splitlines()
                              if line.startswith("    case "))
     menu_metric_cases = "\n".join(line for line in declaration(renderer, "enum MenuBarMetric:").splitlines()
