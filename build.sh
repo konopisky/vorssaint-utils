@@ -32,6 +32,10 @@ DEV=0
 INSTALL=0
 TEST=0
 TEST_ARGS=()
+# --build-tests compiles the test runner and stops; --reuse-tests runs suites
+# from the runner already built, and refuses one whose inputs have changed.
+BUILD_TESTS_ONLY=0
+REUSE_TESTS=0
 for arg in "$@"; do
     case "$arg" in
         --dev)     DEV=1 ;;
@@ -39,8 +43,18 @@ for arg in "$@"; do
         --test)    TEST=1 ;;
         --test-suite=*) TEST=1; TEST_ARGS+=("--suite=${arg#*=}") ;;
         --list-tests) TEST=1; TEST_ARGS+=(--list) ;;
+        --build-tests) TEST=1; BUILD_TESTS_ONLY=1 ;;
+        --reuse-tests) TEST=1; REUSE_TESTS=1 ;;
     esac
 done
+if (( BUILD_TESTS_ONLY && REUSE_TESTS )); then
+    echo "✗ --build-tests and --reuse-tests exclude each other" >&2
+    exit 2
+fi
+if (( BUILD_TESTS_ONLY && ${#TEST_ARGS} )); then
+    echo "✗ --build-tests only builds the runner; run suites with --reuse-tests --test-suite=NAME" >&2
+    exit 2
+fi
 
 if (( DEV )); then
     APP_NAME="Vorssaint (Developer)"
@@ -264,15 +278,80 @@ discard_test_preferences() {
     return 1
 }
 
+# The test runner, and a record of what it was built from. --reuse-tests runs
+# the runner only when that record still matches, so a pass can never come from
+# a runner older than the sources, build script, SDK or compiler it is reported for.
+TEST_RUNNER="build/metrics-tests"
+TEST_RUNNER_STAMP="build/metrics-tests.stamp"
+
+# One hash over every input the runner can depend on: all of Sources and Tests
+# (the generator reads production files, so a narrower list could go stale),
+# this script (flags and the source list), the target, the SDK and the
+# toolchain. Broader than the compiled set on purpose: a change elsewhere costs
+# one incremental rebuild, a missed one would cost a false pass.
+test_runner_fingerprint() {
+    {
+        print -r -- "target $TARGET"
+        print -r -- "sdk $SDK"
+        cat "$SDK/SDKSettings.json"
+        print -r -- "developer-dir ${DEVELOPER_DIR:-$(xcode-select -p)}"
+        print -r -- "swiftc $(command -v swiftc) $(xcrun -f swiftc)"
+        swiftc --version 2>&1
+        xcrun clang --version 2>&1
+        find build.sh Sources Tests -type f ! -name .DS_Store -print0 \
+            | LC_ALL=C sort -z | xargs -0 shasum -a 256
+    } | shasum -a 256 | cut -d ' ' -f 1
+}
+
+test_runner_digest() {
+    shasum -a 256 "$TEST_RUNNER" | cut -d ' ' -f 1
+}
+
+# Fails with the reason and the command that fixes it; never runs a stale runner.
+require_current_test_runner() {
+    local rebuild="Run ./build.sh --build-tests (or --test / --test-suite=NAME), then --reuse-tests again."
+    local inputs runner recorded_inputs="" recorded_runner=""
+    if [[ ! -x "$TEST_RUNNER" ]]; then
+        echo "✗ $TEST_RUNNER does not exist. $rebuild" >&2
+        return 1
+    fi
+    if [[ ! -f "$TEST_RUNNER_STAMP" ]]; then
+        echo "✗ $TEST_RUNNER has no build record (failed or interrupted build, or built by an older build.sh). $rebuild" >&2
+        return 1
+    fi
+    recorded_inputs="$(sed -n 's/^inputs //p' "$TEST_RUNNER_STAMP")"
+    recorded_runner="$(sed -n 's/^runner //p' "$TEST_RUNNER_STAMP")"
+    runner="$(test_runner_digest)"
+    if [[ "$runner" != "$recorded_runner" ]]; then
+        echo "✗ $TEST_RUNNER is not the binary its build record describes. $rebuild" >&2
+        return 1
+    fi
+    inputs="$(test_runner_fingerprint)"
+    if [[ "$inputs" != "$recorded_inputs" ]]; then
+        echo "✗ Sources, tests, build.sh, SDK or toolchain changed since $TEST_RUNNER was built. $rebuild" >&2
+        return 1
+    fi
+    echo "▸ Reusing $TEST_RUNNER (inputs ${inputs[1,12]}, unchanged since its build)"
+}
+
 # Standalone automated tests: pure contracts plus isolated disk, subprocess,
 # keyboard-data and media fixtures. No application windows or device capture.
-mkdir -p build/objects/recorder-gif-codec
-xcrun clang -O3 -std=c99 -target "$TARGET" -isysroot "$SDK" \
-    -c Sources/RecorderGIFCodec/RecorderGIFCodec.c -o "$GIF_CODEC_OBJECTS[1]"
-xcrun clang -O3 -std=c99 -target "$TARGET" -isysroot "$SDK" \
-    -c Sources/RecorderGIFCodec/vendor/cgif/cgif_raw.c -o "$GIF_CODEC_OBJECTS[2]"
+if (( ! REUSE_TESTS )); then
+    mkdir -p build/objects/recorder-gif-codec
+    xcrun clang -O3 -std=c99 -target "$TARGET" -isysroot "$SDK" \
+        -c Sources/RecorderGIFCodec/RecorderGIFCodec.c -o "$GIF_CODEC_OBJECTS[1]"
+    xcrun clang -O3 -std=c99 -target "$TARGET" -isysroot "$SDK" \
+        -c Sources/RecorderGIFCodec/vendor/cgif/cgif_raw.c -o "$GIF_CODEC_OBJECTS[2]"
+fi
 
-if (( TEST )); then
+if (( TEST && REUSE_TESTS )); then
+    require_current_test_runner
+elif (( TEST )); then
+    # Drop the record first: a build that fails or is interrupted leaves a
+    # runner nobody may reuse. Hash before and after compiling, so an edit made
+    # while the compiler ran is not recorded as built.
+    rm -f "$TEST_RUNNER_STAMP"
+    test_inputs_before="$(test_runner_fingerprint)"
     python3 Tests/generate_sources.py
     TEST_OBJECT_DIR="build/objects/tests"
     mkdir -p "$TEST_OBJECT_DIR"
@@ -642,14 +721,35 @@ if (( TEST )); then
     )
     TEST_OUTPUT_FILE_MAP="$TEST_OBJECT_DIR/output-file-map.json"
     write_swift_output_file_map "$TEST_OUTPUT_FILE_MAP" "$TEST_OBJECT_DIR" "${TEST_SOURCES[@]}"
-    echo "▸ Building & running tests against $(basename "$SDK")…"
+    if (( BUILD_TESTS_ONLY )); then
+        echo "▸ Building tests against $(basename "$SDK")…"
+    else
+        echo "▸ Building & running tests against $(basename "$SDK")…"
+    fi
     swiftc -Onone -incremental -enable-batch-mode -j "$(sysctl -n hw.logicalcpu)" \
         -module-name VorssaintTests -output-file-map "$TEST_OUTPUT_FILE_MAP" \
         -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" \
         "${VM_STATISTICS_COMPAT_FLAGS[@]}" "${CORE_AUDIO_TAP_FLAGS[@]}" "${GIF_CODEC_FLAGS[@]}" \
-        "${TEST_SOURCES[@]}" "${GIF_CODEC_OBJECTS[@]}" -o build/metrics-tests
+        "${TEST_SOURCES[@]}" "${GIF_CODEC_OBJECTS[@]}" -o "$TEST_RUNNER"
+    if [[ "$(test_runner_fingerprint)" == "$test_inputs_before" ]]; then
+        print -r -- "inputs $test_inputs_before" > "$TEST_RUNNER_STAMP.tmp"
+        print -r -- "runner $(test_runner_digest)" >> "$TEST_RUNNER_STAMP.tmp"
+        mv "$TEST_RUNNER_STAMP.tmp" "$TEST_RUNNER_STAMP"
+    else
+        echo "⚠ Inputs changed during the build; $TEST_RUNNER is not marked reusable." >&2
+    fi
+    if (( BUILD_TESTS_ONLY )); then
+        if [[ -f "$TEST_RUNNER_STAMP" ]]; then
+            echo "✓ Test runner ready: ./build.sh --reuse-tests --test-suite=NAME"
+            exit 0
+        fi
+        exit 1
+    fi
+fi
+
+if (( TEST )); then
     test_status=0
-    ./build/metrics-tests "${TEST_ARGS[@]}" || test_status=$?
+    "./$TEST_RUNNER" "${TEST_ARGS[@]}" || test_status=$?
     if (( ${#TEST_ARGS} == 0 )); then
         ./Tests/PreferenceCleanupTests.sh || test_status=1
         ./Tests/UninstallSpacesTests.sh || test_status=1
@@ -667,7 +767,10 @@ if (( ! DEV )); then
     # build left behind (an old icon catalog, a staged bundle) can reach it.
     # Only the compiler's incremental records stay: they rebuild whatever
     # changed since, and a fresh checkout has none.
-    find build -mindepth 1 -maxdepth 1 ! -name objects -exec rm -rf {} + 2>/dev/null || true
+    # The test runner, its build record and generated test sources stay too:
+    # none of them reaches the bundle, and --reuse-tests checks the record.
+    find build -mindepth 1 -maxdepth 1 ! -name objects ! -name generated-tests \
+        ! -name metrics-tests ! -name metrics-tests.stamp -exec rm -rf {} + 2>/dev/null || true
 fi
 APP_OBJECT_DIR="build/objects/$EXECUTABLE"
 mkdir -p build "$APP_OBJECT_DIR"
