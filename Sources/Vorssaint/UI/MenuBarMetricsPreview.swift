@@ -207,15 +207,14 @@ struct MenuBarMetricsPreview: View {
                    alignment: .center)
         case let .batteryBlock(percent, isCharging, externalConnected, warning, style):
             HStack(spacing: MenuBarRenderer.batteryGlyphGap(style: style)) {
-                Image(systemName: BatteryPowerSupport.menuBarSymbol(percent: percent,
-                                                                    isCharging: isCharging,
-                                                                    externalConnected: externalConnected))
-                    .font(.system(size: MenuBarRenderer.batterySymbolPointSize(style: style), weight: .regular))
-                    .frame(width: MenuBarRenderer.batteryGlyphWidth(style: style), alignment: .leading)
+                Image(nsImage: MenuBarRenderer.batteryGlyphImage(percent: percent,
+                                                                 charging: isCharging || externalConnected,
+                                                                 warning: warning,
+                                                                 style: style,
+                                                                 color: .white))
                 Text("\(max(0, min(100, percent)))%")
                     .font(Font(MenuBarRenderer.metricBlockValueFont(style: style)))
-                    .frame(minWidth: MenuBarRenderer.metricValueReservedWidth(minimumValue: "100%", style: style),
-                           alignment: .leading)
+                    .fixedSize()
             }
             .foregroundStyle(MenuBarRenderer.nsColor(for: warning).map { Color(nsColor: $0) } ?? .white)
             .fixedSize(horizontal: true, vertical: true)

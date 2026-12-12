@@ -172,21 +172,29 @@ enum MenuBarBatteryWarningTests {
                 let attributed = Renderer.attributed(for: snapshot(), metrics: [.battery])
                 return (attributed.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.image
             }
-            let images = [block(78), block(100), block(7, warning: .low), block(100, charging: true), block(0)]
-            let sizes = Set(images.compactMap { $0.map { "\($0.size.width)x\($0.size.height)" } })
-            suite.expect(images.allSatisfy { $0 != nil } && sizes.count == 1,
-                         "every battery state keeps one block size, so the percentage never shifts (\(style))")
-            let slot = Renderer.batteryGlyphWidth(style: style)
-            guard let plain = images[0].flatMap({ inkBounds($0, maxX: slot) }),
-                  let charging = images[3].flatMap({ inkBounds($0, maxX: slot) }) else {
+            let images = [block(78), block(11), block(11, warning: .low), block(11, charging: true), block(7), block(100)]
+            guard images.allSatisfy({ $0 != nil }) else {
+                suite.expect(false, "battery readings produce image attachments (\(style))")
+                continue
+            }
+            let sizes = images.map { $0!.size }
+            suite.expect(sizes[0] == sizes[1] && sizes[1] == sizes[2] && sizes[2] == sizes[3],
+                         "charge drift, warnings and charging keep one block size (\(style))")
+            suite.expect(sizes[4].width < sizes[0].width && sizes[0].width < sizes[5].width
+                         && Set(sizes.map(\.height)).count == 1,
+                         "only a new digit count changes the width; no slot is kept for 100% (\(style))")
+            let glyph = Renderer.batteryGlyphSize(style: style)
+            guard let plain = inkBounds(images[0]!, maxX: glyph.width),
+                  let charging = inkBounds(images[3]!, maxX: glyph.width),
+                  let empty = inkBounds(images[4]!, maxX: glyph.width) else {
                 suite.expect(false, "the battery glyph draws ink (\(style))")
                 continue
             }
-            suite.expect(plain.height >= 10 && plain.width >= 21 && plain.width / plain.height > 1.9,
-                         "the battery glyph is drawn at the system icon's size, unscaled (\(style)): \(plain)")
-            suite.expect(abs(plain.midY - charging.midY) <= 0.5 && abs(plain.height - charging.height) <= 0.5,
-                         "the charging bolt keeps the battery body in place (\(style))")
-            suite.expect(plain.maxX <= slot + 0.5,
+            suite.expect(plain.height >= 17 && plain.height / plain.width > 1.5,
+                         "the battery stands upright at the usage gauges' height (\(style)): \(plain)")
+            suite.expect(plain == charging && plain == empty,
+                         "the bolt and the fill level stay inside the battery outline (\(style))")
+            suite.expect(plain.maxX <= glyph.width + 0.5,
                          "the battery glyph stays clear of the percentage (\(style))")
         }
     }

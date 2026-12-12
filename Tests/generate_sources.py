@@ -2184,9 +2184,8 @@ def main():
                         "    private static func dynamicTextAttributes(", "    static func nsColor(for warning:",
                         "    static func metricBlockLabelPointSize(", "    static func metricBlockValuePointSize(",
                         "    static func metricBlockLabelFont(", "    static func metricBlockValueFont(",
-                        "    static func metricValueReservedWidth(", "    static func batterySymbolPointSize(",
-                        "    static func batteryGlyphGap(", "    static func batterySymbol(named",
-                        "    static func batteryGlyphWidth(",
+                        "    static func metricValueReservedWidth(", "    static func batteryGlyphSize(",
+                        "    static func batteryGlyphGap(", "    static func drawBatteryGlyph(",
                         "    static func nsColor(for pressure:", "    private static func temperatureCompact(",
                         "    private static func temperatureLabel(", "    private static func combinedComponentValue("])
           + "}\n")
