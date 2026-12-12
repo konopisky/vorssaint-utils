@@ -61,7 +61,10 @@ Mac model. Selection logic lives in `TemperatureSensorSelector` and `SystemMonit
 
 Documentation-only changes need a diff and link check. For code changes, run the
 relevant tests; `./build.sh --list-tests` lists suites and
-`./build.sh --test-suite=NAME` selects one. Behavior tests should fail without the
+`./build.sh --test-suite=NAME` selects one. To run several suites without
+recompiling, build the runner once with `./build.sh --build-tests`, then use
+`./build.sh --reuse-tests --test-suite=NAME`; it refuses a runner whose sources,
+build script, SDK or toolchain changed since it was built. Behavior tests should fail without the
 fix and preserve legitimate use, rather than pinning private implementation text.
 
 The test executable compiles a selected set of sources, so passing tests does not
