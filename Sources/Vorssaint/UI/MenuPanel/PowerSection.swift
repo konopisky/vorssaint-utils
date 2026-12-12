@@ -18,6 +18,10 @@ struct PowerSection: View {
     @AppStorage(DefaultsKey.monitorGraphBattery) private var graphBattery = true
     @AppStorage(DefaultsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.celsius.rawValue
     @AppStorage(DefaultsKey.monitorPwrSystem) private var pwrSystem = true
+    @AppStorage(DefaultsKey.monitorPwrCPU) private var pwrCPU = true
+    @AppStorage(DefaultsKey.monitorPwrGPU) private var pwrGPU = true
+    @AppStorage(DefaultsKey.monitorGraphCPUPower) private var graphCPUPower = true
+    @AppStorage(DefaultsKey.monitorGraphGPUPower) private var graphGPUPower = true
     @AppStorage(DefaultsKey.monitorPwrAdapter) private var pwrAdapter = true
     @AppStorage(DefaultsKey.monitorPwrBattery) private var pwrBattery = true
     @AppStorage(DefaultsKey.monitorPwrTimeRemaining) private var pwrTimeRemaining = true
@@ -55,7 +59,9 @@ struct PowerSection: View {
         }
     }
 
-    private enum Block: String, PanelOrderItem { case charge, temperature, system, adapter, battery, remaining, health, peripherals }
+    private enum Block: String, PanelOrderItem {
+        case charge, temperature, system, cpuPower, gpuPower, adapter, battery, remaining, health, peripherals
+    }
 
     private var orderedBlocks: [Block] {
         _ = powerOrderRaw
@@ -78,6 +84,10 @@ struct PowerSection: View {
     private func isAvailable(_ block: Block) -> Bool {
         switch block {
         case .system, .adapter, .peripherals: return true
+        // Only where the rail is verified and present; elsewhere there is no
+        // row at all, not a 0 W one, even while editing.
+        case .cpuPower: return PowerSampler.hasCPURailPower
+        case .gpuPower: return PowerSampler.hasGPURailPower
         case .charge, .temperature, .battery, .remaining, .health: return PowerSampler.hasInternalBattery
         }
     }
@@ -87,6 +97,8 @@ struct PowerSection: View {
         case .charge: return showCharge
         case .temperature: return showTemperature
         case .system: return pwrSystem
+        case .cpuPower: return pwrCPU
+        case .gpuPower: return pwrGPU
         case .adapter: return pwrAdapter
         case .battery: return pwrBattery
         case .remaining: return pwrTimeRemaining
@@ -106,6 +118,8 @@ struct PowerSection: View {
         switch block {
         case .charge, .temperature, .peripherals: return false
         case .system: return pwrSystem && power.systemWatts != nil
+        case .cpuPower: return pwrCPU && power.cpuWatts != nil
+        case .gpuPower: return pwrGPU && power.gpuWatts != nil
         case .adapter: return pwrAdapter && power.externalConnected && power.adapterWatts != nil
         case .battery: return pwrBattery && power.hasBattery && power.batteryWatts != nil
         case .remaining:
@@ -165,6 +179,22 @@ struct PowerSection: View {
                                    systemImage: "bolt.fill",
                                    isVisible: $pwrSystem)
             }
+        case .cpuPower:
+            railBlock(title: FeatureStrings.powerRails(l10n.language).cpuPower,
+                      symbol: MenuBarMetric.cpuPower.symbolName,
+                      color: .accentColor,
+                      watts: power?.cpuWatts,
+                      history: monitor.snapshot.cpuPowerHistory,
+                      showGraph: graphCPUPower,
+                      visible: $pwrCPU, editing: editing)
+        case .gpuPower:
+            railBlock(title: FeatureStrings.powerRails(l10n.language).gpuPower,
+                      symbol: MenuBarMetric.gpuPower.symbolName,
+                      color: PanelMetricColor.cyan(for: colorScheme),
+                      watts: power?.gpuWatts,
+                      history: monitor.snapshot.gpuPowerHistory,
+                      showGraph: graphGPUPower,
+                      visible: $pwrGPU, editing: editing)
         case .adapter:
             if pwrAdapter, let power, power.externalConnected, let adapter = power.adapterWatts {
                 row(icon: "powerplug.fill", color: .accentColor,
@@ -216,6 +246,33 @@ struct PowerSection: View {
                                    systemImage: "clock",
                                    isVisible: $pwrTimeRemaining)
             }
+        }
+    }
+
+    /// A CPU or GPU supply-rail row with its own history. The caption keeps
+    /// it from reading as the chip's exact consumption.
+    @ViewBuilder
+    private func railBlock(title: String, symbol: String, color: Color, watts: Double?,
+                           history: [Double], showGraph: Bool,
+                           visible: Binding<Bool>, editing: Bool) -> some View {
+        if visible.wrappedValue, let watts {
+            VStack(alignment: .leading, spacing: 6) {
+                row(icon: symbol, color: color,
+                    label: title, value: MetricFormat.watts(watts),
+                    caption: FeatureStrings.powerRails(l10n.language).railCaption,
+                    visible: visible, editing: editing)
+                if showGraph, history.count >= 2 {
+                    let peak = MetricFormat.railPowerGraphCeiling(history)
+                    Sparkline(values: history,
+                              color: color,
+                              maxValue: peak,
+                              showsZeroBaseline: true)
+                        .frame(height: 30)
+                        .graphCeilingLabel(MetricFormat.watts(peak))
+                }
+            }
+        } else if editing && !visible.wrappedValue {
+            PanelHiddenItemRow(title: title, systemImage: symbol, isVisible: visible)
         }
     }
 
@@ -328,6 +385,8 @@ struct PowerSection: View {
         showCharge = true
         showTemperature = true
         pwrSystem = true
+        pwrCPU = true
+        pwrGPU = true
         pwrAdapter = true
         pwrBattery = true
         pwrTimeRemaining = true

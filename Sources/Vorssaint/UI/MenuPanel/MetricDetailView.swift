@@ -5,7 +5,7 @@ import AppKit
 import SwiftUI
 
 enum MetricDetailKind: String, Equatable, Identifiable {
-    case cpu, gpu, memory, network, disk, battery, power, fan, connectedDevices
+    case cpu, gpu, memory, network, disk, battery, power, cpuPower, gpuPower, fan, connectedDevices
 
     var id: String { rawValue }
 
@@ -17,7 +17,7 @@ enum MetricDetailKind: String, Equatable, Identifiable {
             return .network
         case .disk:
             return .disk
-        case .battery, .power:
+        case .battery, .power, .cpuPower, .gpuPower:
             return .power
         case .fan:
             return .fanControl
@@ -33,6 +33,8 @@ enum MetricDetailKind: String, Equatable, Identifiable {
         case .disk: return "internaldrive"
         case .battery: return "battery.100"
         case .power: return "powerplug.fill"
+        case .cpuPower: return MenuBarMetric.cpuPower.symbolName
+        case .gpuPower: return MenuBarMetric.gpuPower.symbolName
         case .fan: return "fanblades"
         case .connectedDevices: return "cable.connector"
         }
@@ -58,7 +60,7 @@ enum MetricDetailKind: String, Equatable, Identifiable {
                                                batteryTemperature: true)
             }
             return SystemMonitorPanelNeeds(peripheralBattery: true)
-        case .power:
+        case .power, .cpuPower, .gpuPower:
             return SystemMonitorPanelNeeds(power: true)
         case .fan:
             return SystemMonitorPanelNeeds(fanSpeed: true)
@@ -76,6 +78,8 @@ enum MetricDetailKind: String, Equatable, Identifiable {
         case .disk: return s.diskSection
         case .battery: return s.batteryLabel
         case .power: return s.powerSection
+        case .cpuPower: return FeatureStrings.powerRails(L10n.shared.language).cpuPower
+        case .gpuPower: return FeatureStrings.powerRails(L10n.shared.language).gpuPower
         case .fan: return FeatureStrings.fanControl(L10n.shared.language).menuBarTitle
         case .connectedDevices: return FeatureStrings.connectedDevices(L10n.shared.language).title
         }
@@ -86,7 +90,7 @@ enum MetricDetailKind: String, Equatable, Identifiable {
         case .cpu: return .cpu
         case .gpu: return .gpu
         case .memory: return .memory
-        case .power: return .energy
+        case .power, .cpuPower, .gpuPower: return .energy
         case .network: return .network
         case .disk, .battery, .fan, .connectedDevices: return nil
         }
@@ -110,6 +114,10 @@ extension MenuBarMetric {
             return .battery
         case .batteryTime, .power:
             return .power
+        case .cpuPower:
+            return .cpuPower
+        case .gpuPower:
+            return .gpuPower
         case .fanSpeed:
             return .fan
         case .connectedDevices:
@@ -238,6 +246,11 @@ struct MetricDetailView: View {
         case .power:
             let peak = MetricFormat.graphCeiling(monitor.snapshot.systemPowerHistory.max() ?? 0, unitStep: 1000)
             historyGraph(monitor.snapshot.systemPowerHistory, color: summaryColor, maxValue: peak,
+                         ceilingLabel: MetricFormat.watts(peak))
+        case .cpuPower, .gpuPower:
+            let history = kind == .cpuPower ? monitor.snapshot.cpuPowerHistory : monitor.snapshot.gpuPowerHistory
+            let peak = MetricFormat.railPowerGraphCeiling(history)
+            historyGraph(history, color: summaryColor, maxValue: peak,
                          ceilingLabel: MetricFormat.watts(peak))
         case .fan, .connectedDevices:
             EmptyView()
@@ -462,6 +475,18 @@ struct MetricDetailView: View {
                 }
             }
             return rows
+        case .cpuPower, .gpuPower:
+            let strings = FeatureStrings.powerRails(l10n.language)
+            let power = snapshot.power
+            let cpu = row(strings.cpuPower, power?.cpuWatts.map(MetricFormat.watts) ?? l10n.s.monitorUnavailable)
+            let gpu = row(strings.gpuPower, power?.gpuWatts.map(MetricFormat.watts) ?? l10n.s.monitorUnavailable)
+            var rows = kind == .cpuPower ? [cpu] : [gpu]
+            // The other rail sits under it only where the Mac reports it.
+            if kind == .cpuPower, PowerSampler.hasGPURailPower { rows.append(gpu) }
+            if kind == .gpuPower, PowerSampler.hasCPURailPower { rows.append(cpu) }
+            rows.append(row(l10n.s.powerSystem, power?.systemWatts.map(MetricFormat.watts) ?? l10n.s.networkMeasuring))
+            rows.append(row(strings.railCaption, strings.railNote, wrapsValue: true))
+            return rows
         case .fan:
             let strings = FeatureStrings.fanControl(l10n.language)
             guard !snapshot.fanSpeeds.isEmpty else {
@@ -508,6 +533,10 @@ struct MetricDetailView: View {
                 .map { "\($0.percent)%" } ?? "-"
         case .power:
             return snapshot.power?.systemWatts.map(MetricFormat.wattsCompact) ?? "-"
+        case .cpuPower:
+            return snapshot.power?.cpuWatts.map(MetricFormat.watts) ?? "-"
+        case .gpuPower:
+            return snapshot.power?.gpuWatts.map(MetricFormat.watts) ?? "-"
         case .fan:
             let strings = FeatureStrings.fanControl(l10n.language)
             guard let rpm = snapshot.fanSpeeds.first else { return "-" }
@@ -544,6 +573,8 @@ struct MetricDetailView: View {
                 ?? l10n.s.peripheralBatteryNoDevices
         case .power:
             return powerSubtitle(snapshot.power)
+        case .cpuPower, .gpuPower:
+            return FeatureStrings.powerRails(l10n.language).railCaption
         case .fan:
             let strings = FeatureStrings.fanControl(l10n.language)
             return snapshot.fanSpeeds.isEmpty
@@ -570,6 +601,10 @@ struct MetricDetailView: View {
             return PanelMetricColor.green(for: colorScheme)
         case .power:
             return PanelMetricColor.orange(for: colorScheme)
+        case .cpuPower:
+            return .accentColor
+        case .gpuPower:
+            return PanelMetricColor.cyan(for: colorScheme)
         case .fan, .connectedDevices:
             return PanelMetricColor.cyan(for: colorScheme)
         }
@@ -577,7 +612,7 @@ struct MetricDetailView: View {
 
     private var emptyProcessText: String {
         switch kind {
-        case .power: return l10n.s.energyAppsIdle
+        case .power, .cpuPower, .gpuPower: return l10n.s.energyAppsIdle
         case .network: return l10n.s.networkAppsIdle
         default: return l10n.s.breakdownMeasuring
         }
@@ -585,7 +620,7 @@ struct MetricDetailView: View {
 
     private var processTitle: String {
         switch kind {
-        case .power: return l10n.s.energyAppsTitle
+        case .power, .cpuPower, .gpuPower: return l10n.s.energyAppsTitle
         case .network: return l10n.s.networkApps
         default: return l10n.s.usageSection
         }

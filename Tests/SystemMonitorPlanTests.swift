@@ -5,7 +5,11 @@ import Foundation
 
 /// Runs the production sampling plan against scripted surfaces and features.
 enum SystemMonitorPlanTests {
-    enum PowerSampler { static let hasInternalBattery = false }
+    enum PowerSampler {
+        static let hasInternalBattery = false
+        static var hasCPURailPower = true
+        static var hasGPURailPower = true
+    }
 
     class Fixture {
         var menuPanelNeeds = SystemMonitorPanelNeeds.none
@@ -129,6 +133,53 @@ enum SystemMonitorPlanTests {
         monitor.notchDetailNeeds = MetricDetailKind.battery.monitorNeeds
         suite.expect(monitor.currentPlan(defaults: defaults).needPeripheralBattery,
                      "the island's Battery detail still lists peripherals with the Power row hidden")
+        monitor.notchDetailNeeds = .none
+
+        // CPU and GPU power ride on the power reading: either one pinned alone
+        // keeps it sampling at the chosen interval with every panel closed.
+        monitor.menuPanelNeeds = .none
+        monitor.notchDetailNeeds = .none
+        monitor.notchVisible = false
+        monitor.fullMonitorVisible = false
+        for key in [DefaultsKey.menuBarPower, DefaultsKey.menuBarBattery, DefaultsKey.menuBarBatteryTime,
+                    DefaultsKey.menuBarCPUPower, DefaultsKey.menuBarGPUPower] {
+            defaults.set(false, forKey: key)
+        }
+        let idle = monitor.currentPlan(defaults: defaults)
+        suite.expect(!idle.needPower && !idle.needPowerDraw,
+                     "nothing pinned and no panel open reads no power at all")
+        for (key, label) in [(DefaultsKey.menuBarCPUPower, "CPU"), (DefaultsKey.menuBarGPUPower, "GPU")] {
+            defaults.set(true, forKey: key)
+            let pinned = monitor.currentPlan(defaults: defaults)
+            suite.expect(pinned.needPower && pinned.needPowerDraw && pinned.powerKind == .powerDraw,
+                         "\(label) power pinned alone samples power at the chosen interval with the panel closed")
+            defaults.set(false, forKey: AppFeature.monitorPower.availabilityKey)
+            suite.expect(!monitor.currentPlan(defaults: defaults).needPower,
+                         "an uninstalled Power monitor reads no \(label) power for the menu bar")
+            defaults.set(true, forKey: AppFeature.monitorPower.availabilityKey)
+            defaults.set(false, forKey: key)
+        }
+        defaults.set(true, forKey: DefaultsKey.menuBarCPUPower)
+        defaults.set(true, forKey: DefaultsKey.menuBarGPUPower)
+        PowerSampler.hasCPURailPower = false
+        PowerSampler.hasGPURailPower = false
+        let unsupported = monitor.currentPlan(defaults: defaults)
+        suite.expect(!unsupported.needPower && !unsupported.needPowerDraw,
+                     "a stale CPU/GPU power pin on a Mac without those rails does not wake the power sampler")
+        PowerSampler.hasCPURailPower = true
+        PowerSampler.hasGPURailPower = true
+        defaults.set(false, forKey: DefaultsKey.menuBarCPUPower)
+        defaults.set(false, forKey: DefaultsKey.menuBarGPUPower)
+        let panel2 = Panel()
+        panel2.selectedMetric = .cpuPower
+        monitor.menuPanelNeeds = panel2.monitorNeeds
+        let detail = monitor.currentPlan(defaults: defaults)
+        suite.expect(detail.needPower && !detail.needPowerDraw && !detail.needPeripheralBattery,
+                     "the CPU power detail reads power on the panel's cadence and no peripheral batteries")
+        monitor.menuPanelNeeds = .none
+        monitor.notchDetailNeeds = MetricDetailKind.gpuPower.monitorNeeds
+        suite.expect(monitor.currentPlan(defaults: defaults).needPower,
+                     "the island's GPU power detail reads power")
         monitor.notchDetailNeeds = .none
     }
 }

@@ -25,6 +25,7 @@ struct MetricsTests {
                 ProcessNameContract.run(suite)
                 SystemMonitorCPUTests.run(suite)
                 SystemMonitorPlanTests.run(suite)
+                PowerRailTests.run(suite)
                 SystemSectionBreakdownTests.run(suite)
             }),
             ("clipboard", {
