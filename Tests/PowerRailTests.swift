@@ -24,6 +24,20 @@ enum PowerRailTests {
                      "an implausibly large rail reading is no reading")
         suite.expect(MetricFormat.railPowerWatts(499.9) == 499.9, "a large but plausible rail reading stays")
 
+        // MARK: Eligibility
+
+        suite.expect(MetricFormat.railPowerMappingVerified(model: "MacBookPro16,1", isIntel: true),
+                     "the verified Intel MacBook Pro reads its CPU and GPU rails")
+        suite.expect(!MetricFormat.railPowerMappingVerified(model: "MacBookPro16,2", isIntel: true)
+                     && !MetricFormat.railPowerMappingVerified(model: "MacBookPro15,1", isIntel: true),
+                     "another Intel Mac does not guess the rail mapping")
+        suite.expect(!MetricFormat.railPowerMappingVerified(model: "MacBookPro16,1", isIntel: false),
+                     "an arm64 build never reads the Intel rail mapping")
+        suite.expect(!MetricFormat.railPowerMappingVerified(model: "Mac15,11", isIntel: true),
+                     "an Intel build under Rosetta on Apple silicon stays without rails")
+        suite.expect(!MetricFormat.railPowerMappingVerified(model: nil, isIntel: true),
+                     "an unknown model reads no rails")
+
         // MARK: History
 
         // Only valid readings reach the history, exactly as SystemMonitor

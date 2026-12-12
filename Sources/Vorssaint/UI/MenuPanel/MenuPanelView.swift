@@ -315,6 +315,8 @@ struct MenuPanelView: View {
         case .network: return 330
         case .disk: return 360
         case .battery, .power: return 360
+        // Summary, graph and a few rows, with no app list under them.
+        case .cpuPower, .gpuPower: return 300
         case .fan, .connectedDevices: return 240
         }
     }

@@ -375,6 +375,16 @@ enum MetricFormat {
 
     static let maximumRailPowerWatts: Double = 500
 
+    /// Models whose PC0R / PG0R meaning was checked against a read-only SMC
+    /// dump. Only these read the rails; add a model only with that evidence.
+    /// An Intel build under Rosetta reports an Apple silicon model and stays out.
+    static let verifiedRailPowerModels: Set<String> = ["MacBookPro16,1"]
+
+    static func railPowerMappingVerified(model: String?, isIntel: Bool) -> Bool {
+        guard isIntel, let model else { return false }
+        return verifiedRailPowerModels.contains(model)
+    }
+
     /// Graph ceiling for a rail history. A floor of 5 W keeps an idle rail's
     /// fraction-of-a-watt noise from filling the whole graph.
     static func railPowerGraphCeiling(_ history: [Double]) -> Double {

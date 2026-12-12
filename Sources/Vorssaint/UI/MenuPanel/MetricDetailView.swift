@@ -90,9 +90,11 @@ enum MetricDetailKind: String, Equatable, Identifiable {
         case .cpu: return .cpu
         case .gpu: return .gpu
         case .memory: return .memory
-        case .power, .cpuPower, .gpuPower: return .energy
+        case .power: return .energy
         case .network: return .network
-        case .disk, .battery, .fan, .connectedDevices: return nil
+        // Energy Impact is a system-wide estimate, not a per-app split of a
+        // supply rail's watts, so the rail details list no apps at all.
+        case .cpuPower, .gpuPower, .disk, .battery, .fan, .connectedDevices: return nil
         }
     }
 }
@@ -612,7 +614,7 @@ struct MetricDetailView: View {
 
     private var emptyProcessText: String {
         switch kind {
-        case .power, .cpuPower, .gpuPower: return l10n.s.energyAppsIdle
+        case .power: return l10n.s.energyAppsIdle
         case .network: return l10n.s.networkAppsIdle
         default: return l10n.s.breakdownMeasuring
         }
@@ -620,7 +622,7 @@ struct MetricDetailView: View {
 
     private var processTitle: String {
         switch kind {
-        case .power, .cpuPower, .gpuPower: return l10n.s.energyAppsTitle
+        case .power: return l10n.s.energyAppsTitle
         case .network: return l10n.s.networkApps
         default: return l10n.s.usageSection
         }

@@ -71,9 +71,9 @@ final class PowerSampler {
     private static let dcInRailPowerKey = "PD0R"
 
     /// `PC0R` / `PG0R` are the CPU and GPU supply rails. The mapping is
-    /// verified on an Intel MacBook Pro (MacBookPro16,1) against its SMC dump;
-    /// on Apple silicon these codes are not checked, so they are never read
-    /// there and the CPU/GPU power metrics simply do not exist.
+    /// verified only on the models in `MetricFormat.verifiedRailPowerModels`
+    /// (an Intel MacBookPro16,1, against its SMC dump). Anywhere else the
+    /// codes are never read and the CPU/GPU power metrics simply do not exist.
     static let cpuRailPowerKey = "PC0R"
     static let gpuRailPowerKey = "PG0R"
 
@@ -81,11 +81,14 @@ final class PowerSampler {
     /// key set does not change while the Mac is running.
     private static let railPowerSupport: (cpu: Bool, gpu: Bool) = {
         #if arch(x86_64)
-        guard let client = SMCClient() else { return (false, false) }
-        return (client.key(named: cpuRailPowerKey) != nil, client.key(named: gpuRailPowerKey) != nil)
+        let isIntel = true
         #else
-        return (false, false)
+        let isIntel = false
         #endif
+        guard MetricFormat.railPowerMappingVerified(model: TemperatureSensorSelector.modelIdentifier,
+                                                    isIntel: isIntel),
+              let client = SMCClient() else { return (false, false) }
+        return (client.key(named: cpuRailPowerKey) != nil, client.key(named: gpuRailPowerKey) != nil)
     }()
 
     static var hasCPURailPower: Bool { railPowerSupport.cpu }
