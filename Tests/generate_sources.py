@@ -2182,6 +2182,11 @@ def main():
                         "    private static func metricBlockImage(", "    private static func batteryBlockAttachment(",
                         "    private static func batteryBlockImage(", "    private static func blockImageCost(",
                         "    private static func dynamicTextAttributes(", "    static func nsColor(for warning:",
+                        "    static func metricBlockLabelPointSize(", "    static func metricBlockValuePointSize(",
+                        "    static func metricBlockLabelFont(", "    static func metricBlockValueFont(",
+                        "    static func metricValueReservedWidth(", "    static func batterySymbolPointSize(",
+                        "    static func batteryGlyphGap(", "    static func batterySymbol(named",
+                        "    static func batteryGlyphWidth(",
                         "    static func nsColor(for pressure:", "    private static func temperatureCompact(",
                         "    private static func temperatureLabel(", "    private static func combinedComponentValue("])
           + "}\n")

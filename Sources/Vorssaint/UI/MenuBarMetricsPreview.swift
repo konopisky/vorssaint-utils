@@ -206,16 +206,16 @@ struct MenuBarMetricsPreview: View {
                    height: style == .readable ? 22 : 20,
                    alignment: .center)
         case let .batteryBlock(percent, isCharging, externalConnected, warning, style):
-            HStack(spacing: style == .readable ? 5 : 4) {
+            HStack(spacing: MenuBarRenderer.batteryGlyphGap(style: style)) {
                 Image(systemName: BatteryPowerSupport.menuBarSymbol(percent: percent,
                                                                     isCharging: isCharging,
                                                                     externalConnected: externalConnected))
-                    .font(.system(size: style == .readable ? 17 : 15.5, weight: .regular))
+                    .font(.system(size: MenuBarRenderer.batterySymbolPointSize(style: style), weight: .regular))
+                    .frame(width: MenuBarRenderer.batteryGlyphWidth(style: style), alignment: .leading)
                 Text("\(max(0, min(100, percent)))%")
-                    .font(.system(size: style == .readable ? 13 : 12,
-                                  weight: .semibold,
-                                  design: .monospaced))
-                    .frame(minWidth: style == .readable ? 33 : 30, alignment: .leading)
+                    .font(Font(MenuBarRenderer.metricBlockValueFont(style: style)))
+                    .frame(minWidth: MenuBarRenderer.metricValueReservedWidth(minimumValue: "100%", style: style),
+                           alignment: .leading)
             }
             .foregroundStyle(MenuBarRenderer.nsColor(for: warning).map { Color(nsColor: $0) } ?? .white)
             .fixedSize(horizontal: true, vertical: true)
@@ -241,7 +241,7 @@ struct MenuBarMetricsPreview: View {
                              warning: BatteryWarning) -> some View {
         VStack(spacing: -1) {
             Text(label)
-                .font(.system(size: style == .readable ? 7.2 : 6.6, weight: .medium))
+                .font(Font(MenuBarRenderer.metricBlockLabelFont(style: style)))
             HStack(spacing: pressure == nil || value.isEmpty ? 0 : 4) {
                 if let pressure {
                     Circle()
@@ -252,10 +252,10 @@ struct MenuBarMetricsPreview: View {
                 if !value.isEmpty {
                     Text(value)
                         .foregroundStyle(MenuBarRenderer.nsColor(for: warning).map { Color(nsColor: $0) } ?? .white)
-                        .font(.system(size: style == .readable ? 13 : 12,
-                                      weight: .semibold,
-                                      design: .monospaced))
-                        .frame(minWidth: metricValueMinWidth(minimumValue: minimumValue, style: style),
+                        .font(Font(MenuBarRenderer.metricBlockValueFont(style: style)))
+                        .frame(minWidth: MenuBarRenderer.metricValueReservedWidth(
+                                   minimumValue: previewReserve(value: value, minimumValue: minimumValue),
+                                   style: style),
                                alignment: .center)
                 }
             }
@@ -323,19 +323,13 @@ struct MenuBarMetricsPreview: View {
         return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 
-    private func metricValueMinWidth(minimumValue: String, style: MenuBarBlockStyle) -> CGFloat {
-        switch minimumValue {
-        case "100% 999°":
-            return style == .readable ? 62 : 56
-        case "100%", "999°":
-            return style == .readable ? 33 : 30
-        case "99W":
-            return style == .readable ? 28 : 25
-        case "100%+9":
-            return style == .readable ? 50 : 46
-        default:
-            return 0
-        }
+    /// The bar's reserve rule without its stability memory: compact hugs
+    /// the digits on screen, standard keeps the metric's widest value.
+    private func previewReserve(value: String, minimumValue: String) -> String {
+        metricSpacing == MenuBarMetricSpacing.compact.rawValue
+            ? MenuBarSpacingSupport.digitMatchedReserve(for: value,
+                                                        minimumDigits: MenuBarSpacingSupport.compactMinimumDigits)
+            : minimumValue
     }
 
     private func dotColor(_ pressure: MemoryPressure) -> Color {
