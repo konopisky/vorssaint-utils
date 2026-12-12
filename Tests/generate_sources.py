@@ -44,7 +44,15 @@ def _declaration_at(path, lines, start, prefix, closing):
     return f'#sourceLocation(file: {json.dumps(path)}, line: {start + 1})\n{body}\n#sourceLocation()\n'
 
 
+# Every file this run writes. Anything else left in OUTPUT is an orphan from an
+# older generator, and the build globs OUTPUT, so it is removed rather than compiled.
+WRITTEN = set()
+
+
 def write(name, text):
+    if name in WRITTEN:
+        raise ValueError(f"Generated {name} twice")
+    WRITTEN.add(name)
     path = OUTPUT / name
     if not path.exists() or path.read_text() != text:
         path.write_text(text)
@@ -3498,5 +3506,12 @@ def main():
           + (ROOT / checks).read_text() + "\n#sourceLocation()\n")
 
 
+def remove_orphans():
+    for path in OUTPUT.iterdir():
+        if path.name not in WRITTEN:
+            path.unlink()
+
+
 if __name__ == "__main__":
     main()
+    remove_orphans()

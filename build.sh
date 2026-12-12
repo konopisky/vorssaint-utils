@@ -298,7 +298,7 @@ test_runner_fingerprint() {
         print -r -- "swiftc $(command -v swiftc) $(xcrun -f swiftc)"
         swiftc --version 2>&1
         xcrun clang --version 2>&1
-        find build.sh Sources Tests -type f ! -name .DS_Store -print0 \
+        find build.sh Sources Tests -type f ! -name .DS_Store ! -path '*/__pycache__/*' -print0 \
             | LC_ALL=C sort -z | xargs -0 shasum -a 256
     } | shasum -a 256 | cut -d ' ' -f 1
 }
@@ -310,7 +310,7 @@ test_runner_digest() {
 # Fails with the reason and the command that fixes it; never runs a stale runner.
 require_current_test_runner() {
     local rebuild="Run ./build.sh --build-tests (or --test / --test-suite=NAME), then --reuse-tests again."
-    local inputs runner recorded_inputs="" recorded_runner=""
+    local inputs runner recorded_inputs="" recorded_compiled="" recorded_runner=""
     if [[ ! -x "$TEST_RUNNER" ]]; then
         echo "✗ $TEST_RUNNER does not exist. $rebuild" >&2
         return 1
@@ -320,6 +320,7 @@ require_current_test_runner() {
         return 1
     fi
     recorded_inputs="$(sed -n 's/^inputs //p' "$TEST_RUNNER_STAMP")"
+    recorded_compiled="$(sed -n 's/^compiled //p' "$TEST_RUNNER_STAMP")"
     recorded_runner="$(sed -n 's/^runner //p' "$TEST_RUNNER_STAMP")"
     runner="$(test_runner_digest)"
     if [[ "$runner" != "$recorded_runner" ]]; then
@@ -329,6 +330,12 @@ require_current_test_runner() {
     inputs="$(test_runner_fingerprint)"
     if [[ "$inputs" != "$recorded_inputs" ]]; then
         echo "✗ Sources, tests, build.sh, SDK or toolchain changed since $TEST_RUNNER was built. $rebuild" >&2
+        return 1
+    fi
+    # The generated sources live in build/, outside the fingerprint: compare
+    # the exact compiled file set, generated files included.
+    if [[ "$(python3 Tests/build_inputs.py digest "${TEST_SOURCES[@]}")" != "$recorded_compiled" ]]; then
+        echo "✗ The compiled test sources (generated ones included) differ from the runner's build. $rebuild" >&2
         return 1
     fi
     echo "▸ Reusing $TEST_RUNNER (inputs ${inputs[1,12]}, unchanged since its build)"
@@ -344,17 +351,19 @@ if (( ! REUSE_TESTS )); then
         -c Sources/RecorderGIFCodec/vendor/cgif/cgif_raw.c -o "$GIF_CODEC_OBJECTS[2]"
 fi
 
-if (( TEST && REUSE_TESTS )); then
-    require_current_test_runner
-elif (( TEST )); then
-    # Drop the record first: a build that fails or is interrupted leaves a
-    # runner nobody may reuse. Hash before and after compiling, so an edit made
-    # while the compiler ran is not recorded as built.
-    rm -f "$TEST_RUNNER_STAMP"
-    test_inputs_before="$(test_runner_fingerprint)"
-    python3 Tests/generate_sources.py
+if (( TEST )); then
+    if (( ! REUSE_TESTS )); then
+        # Drop the record first: a build that fails or is interrupted leaves a
+        # runner nobody may reuse. Hash before and after compiling, so an edit
+        # made while the compiler ran is never recorded as built.
+        rm -f "$TEST_RUNNER_STAMP"
+        test_inputs_before="$(test_runner_fingerprint)"
+        python3 Tests/generate_sources.py
+    fi
     TEST_OBJECT_DIR="build/objects/tests"
-    mkdir -p "$TEST_OBJECT_DIR"
+    TEST_INPUT_MANIFEST="$TEST_OBJECT_DIR/inputs.manifest"
+    # The exact files compiled. Listed after generation, so the glob sees the
+    # generator's current output; a reuse without it fails the digest check.
     TEST_SOURCES=(
         Sources/Vorssaint/Services/Media/MediaSupport.swift
         Sources/Vorssaint/Services/EventTapSupport.swift
@@ -717,37 +726,59 @@ elif (( TEST )); then
         Sources/Vorssaint/Services/ManagedDownloads/WhatsAppDownloadSupport.swift
         Sources/Vorssaint/Core/SecureInputSupport.swift
         Tests/*.swift
-        build/generated-tests/*.swift
+        build/generated-tests/*.swift(N)
     )
-    TEST_OUTPUT_FILE_MAP="$TEST_OBJECT_DIR/output-file-map.json"
-    write_swift_output_file_map "$TEST_OUTPUT_FILE_MAP" "$TEST_OBJECT_DIR" "${TEST_SOURCES[@]}"
-    if (( BUILD_TESTS_ONLY )); then
-        echo "▸ Building tests against $(basename "$SDK")…"
+    TEST_SWIFT_FLAGS=(-Onone -incremental -enable-batch-mode -module-name VorssaintTests
+        -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}"
+        "${VM_STATISTICS_COMPAT_FLAGS[@]}" "${CORE_AUDIO_TAP_FLAGS[@]}" "${GIF_CODEC_FLAGS[@]}")
+    if (( REUSE_TESTS )); then
+        require_current_test_runner
     else
-        echo "▸ Building & running tests against $(basename "$SDK")…"
-    fi
-    swiftc -Onone -incremental -enable-batch-mode -j "$(sysctl -n hw.logicalcpu)" \
-        -module-name VorssaintTests -output-file-map "$TEST_OUTPUT_FILE_MAP" \
-        -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" \
-        "${VM_STATISTICS_COMPAT_FLAGS[@]}" "${CORE_AUDIO_TAP_FLAGS[@]}" "${GIF_CODEC_FLAGS[@]}" \
-        "${TEST_SOURCES[@]}" "${GIF_CODEC_OBJECTS[@]}" -o "$TEST_RUNNER"
-    if [[ "$(test_runner_fingerprint)" == "$test_inputs_before" ]]; then
+        mkdir -p "$TEST_OBJECT_DIR"
+        # What the incremental objects depend on beyond the sources: discarded
+        # whenever this differs from the last finished build.
+        test_build_config="$({
+            print -r -- "${(j: :)TEST_SWIFT_FLAGS}"
+            print -r -- "swiftc $(command -v swiftc) $(xcrun -f swiftc)"
+            swiftc --version 2>&1
+            cat "$SDK/SDKSettings.json"
+            find Sources/VMStatisticsCompat Sources/CoreAudioTapCompat Sources/RecorderGIFCodec/include \
+                Sources/RecorderGIFCodec/module.modulemap -type f -print0 \
+                | LC_ALL=C sort -z | xargs -0 shasum -a 256
+        } | shasum -a 256 | cut -d ' ' -f 1)"
+        test_compiled_digest="$(python3 Tests/build_inputs.py prepare \
+            "$TEST_INPUT_MANIFEST" "$TEST_OBJECT_DIR" "$test_build_config" "${TEST_SOURCES[@]}")"
+        TEST_OUTPUT_FILE_MAP="$TEST_OBJECT_DIR/output-file-map.json"
+        write_swift_output_file_map "$TEST_OUTPUT_FILE_MAP" "$TEST_OBJECT_DIR" "${TEST_SOURCES[@]}"
+        if (( BUILD_TESTS_ONLY )); then
+            echo "▸ Building tests against $(basename "$SDK")…"
+        else
+            echo "▸ Building & running tests against $(basename "$SDK")…"
+        fi
+        test_build_status=0
+        swiftc "${TEST_SWIFT_FLAGS[@]}" -j "$(sysctl -n hw.logicalcpu)" \
+            -output-file-map "$TEST_OUTPUT_FILE_MAP" \
+            "${TEST_SOURCES[@]}" "${GIF_CODEC_OBJECTS[@]}" -o "$TEST_RUNNER" || test_build_status=$?
+        # Fail closed in every mode: a runner built while its inputs moved
+        # proves nothing about either version, so no suite runs from it.
+        test_inputs_moved=0
+        python3 Tests/build_inputs.py finish "$TEST_INPUT_MANIFEST" "${TEST_SOURCES[@]}" || test_inputs_moved=1
+        [[ "$(test_runner_fingerprint)" == "$test_inputs_before" ]] || test_inputs_moved=1
+        if (( test_inputs_moved )); then
+            echo "✗ Inputs changed during the test build; nothing was run. Build again once edits settle." >&2
+            exit 1
+        fi
+        (( test_build_status == 0 )) || exit $test_build_status
         print -r -- "inputs $test_inputs_before" > "$TEST_RUNNER_STAMP.tmp"
+        print -r -- "compiled $test_compiled_digest" >> "$TEST_RUNNER_STAMP.tmp"
         print -r -- "runner $(test_runner_digest)" >> "$TEST_RUNNER_STAMP.tmp"
         mv "$TEST_RUNNER_STAMP.tmp" "$TEST_RUNNER_STAMP"
-    else
-        echo "⚠ Inputs changed during the build; $TEST_RUNNER is not marked reusable." >&2
-    fi
-    if (( BUILD_TESTS_ONLY )); then
-        if [[ -f "$TEST_RUNNER_STAMP" ]]; then
+        if (( BUILD_TESTS_ONLY )); then
             echo "✓ Test runner ready: ./build.sh --reuse-tests --test-suite=NAME"
             exit 0
         fi
-        exit 1
     fi
-fi
 
-if (( TEST )); then
     test_status=0
     "./$TEST_RUNNER" "${TEST_ARGS[@]}" || test_status=$?
     if (( ${#TEST_ARGS} == 0 )); then
