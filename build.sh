@@ -341,6 +341,15 @@ require_current_test_runner() {
     echo "▸ Reusing $TEST_RUNNER (inputs ${inputs[1,12]}, unchanged since its build)"
 }
 
+# A test build is one transaction from here on, C objects included: drop the
+# record first, so a build that fails or is interrupted leaves a runner nobody
+# may reuse, and hash the inputs before anything compiles, so an edit made
+# while any compiler ran is never recorded as built.
+if (( TEST && ! REUSE_TESTS )); then
+    rm -f "$TEST_RUNNER_STAMP"
+    test_inputs_before="$(test_runner_fingerprint)"
+fi
+
 # Standalone automated tests: pure contracts plus isolated disk, subprocess,
 # keyboard-data and media fixtures. No application windows or device capture.
 if (( ! REUSE_TESTS )); then
@@ -353,11 +362,6 @@ fi
 
 if (( TEST )); then
     if (( ! REUSE_TESTS )); then
-        # Drop the record first: a build that fails or is interrupted leaves a
-        # runner nobody may reuse. Hash before and after compiling, so an edit
-        # made while the compiler ran is never recorded as built.
-        rm -f "$TEST_RUNNER_STAMP"
-        test_inputs_before="$(test_runner_fingerprint)"
         python3 Tests/generate_sources.py
     fi
     TEST_OBJECT_DIR="build/objects/tests"
@@ -760,10 +764,13 @@ if (( TEST )); then
             -output-file-map "$TEST_OUTPUT_FILE_MAP" \
             "${TEST_SOURCES[@]}" "${GIF_CODEC_OBJECTS[@]}" -o "$TEST_RUNNER" || test_build_status=$?
         # Fail closed in every mode: a runner built while its inputs moved
-        # proves nothing about either version, so no suite runs from it.
+        # proves nothing about either version, so no suite runs from it. The
+        # objects are kept as trusted only after a successful compile with
+        # every input check passed; otherwise the next build discards them.
         test_inputs_moved=0
-        python3 Tests/build_inputs.py finish "$TEST_INPUT_MANIFEST" "${TEST_SOURCES[@]}" || test_inputs_moved=1
         [[ "$(test_runner_fingerprint)" == "$test_inputs_before" ]] || test_inputs_moved=1
+        python3 Tests/build_inputs.py finish "$TEST_INPUT_MANIFEST" \
+            "$test_build_status" "$test_inputs_moved" "${TEST_SOURCES[@]}" || test_inputs_moved=1
         if (( test_inputs_moved )); then
             echo "✗ Inputs changed during the test build; nothing was run. Build again once edits settle." >&2
             exit 1
@@ -782,6 +789,7 @@ if (( TEST )); then
     test_status=0
     "./$TEST_RUNNER" "${TEST_ARGS[@]}" || test_status=$?
     if (( ${#TEST_ARGS} == 0 )); then
+        python3 -I Tests/build_inputs_tests.py || test_status=1
         ./Tests/PreferenceCleanupTests.sh || test_status=1
         ./Tests/UninstallSpacesTests.sh || test_status=1
         ./Tests/FinderExtensionUninstallTests.sh || test_status=1

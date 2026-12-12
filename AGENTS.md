@@ -43,11 +43,18 @@ build.sh ji stejně zkontroluje a přelinkuje. Při opakovaném spouštění sui
 Swift driver rozhoduje o rekompilaci podle mtime. `Tests/build_inputs.py` si proto
 k objektům (`build/objects/tests/inputs.manifest`) ukládá mtime a sha256 každého
 kompilovaného vstupu a konfiguraci (flagy, swiftc, SDK, hlavičky modulů). Objekty
-zahodí a zkompiluje vše znovu (~1:30 na Aresu), když:
+zahodí a zkompiluje vše znovu (1,5–2 min na Aresu), když:
 
 - soubor má stejný mtime jako při minulém buildu, ale jiný obsah,
 - změnila se konfigurace,
-- předchozí kompilace nedoběhla (Ctrl-C, pád) nebo záznam chybí.
+- předchozí kompilace selhala, nedoběhla (Ctrl-C, pád), během ní se změnil
+  vstup, nebo záznam chybí. Za důvěryhodné se objekty označí jen po úspěšném
+  swiftc a všech kontrolách vstupů.
+
+Transakce začíná před kompilací C objektů (GIF codec), takže otisk „před“
+zachytí i změnu C zdroje během buildu. Stavový automat pokrývá
+`Tests/build_inputs_tests.py` (fixtures bez kompilátoru, běží v `--test`, ručně
+`python3 -I Tests/build_inputs_tests.py`).
 
 Běžná editace má nový mtime a zůstává rychlá inkrementální.
 
@@ -75,7 +82,7 @@ Měřeno 12. 12. 2026 na `intel` (2e5b73dd) + tato změna, jednotlivé běhy (ne
 | `--test-suite=metrics` přes build, teplé objekty, nic se nezměnilo | 9,6–11,7 s (z toho suita 0,4 s) |
 | totéž hned po release buildu (dřív mazal runner i `generated-tests`) | 33 s |
 | `--build-tests`, teplé objekty | 8–16 s |
-| `--build-tests`, studená kompilace (zahozené objekty) | 1:27–1:30 |
+| `--build-tests`, studená kompilace (zahozené objekty) | 1:27–2:06 |
 | `--reuse-tests` se suitami `switcher-model` + `app-management` | 3,2 s (suity ~1,7 s) |
 | režie `--reuse-tests` (otisk vstupů + úklid plistů) | ~1,5 s |
 | release `./build.sh`, inkrementálně | 1:08 |
@@ -91,7 +98,8 @@ měřené nebyly.
 
 ## Omezení
 
-- Přerušený test build stojí při dalším buildu studenou kompilaci (viz výše).
+- Přerušený nebo neúspěšný test build (včetně chyby kompilace) stojí při dalším
+  buildu studenou kompilaci (1,5–2 min, viz výše). Je to cena za fail-closed.
 - Souběžné buildy ve stejném checkoutu (např. Hugo a Dáda naráz) sdílejí `build/`
   a mohou si runner přepsat. Pracujte v oddělených worktree.
 - Neznámé přepínače build.sh tiše ignoruje; překlep v `--reuse-tests` spustí release build.
