@@ -936,6 +936,15 @@ def main():
           + declaration("Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
                         "    private func readCPUUsage(").replace("private func", "func", 1)
           + "}\n}\n")
+    write("SystemMonitorMemory.swift", "import Darwin\nimport Foundation\n"
+          + "extension SystemMonitorMemoryTests {\n"
+          + declaration("Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift", "enum MemoryPressure {")
+          + "final class Monitor: Fixture {\n"
+          + declaration("Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
+                        "    private struct CachedMemoryReading").replace("private struct", "struct", 1)
+          + declaration("Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
+                        "    private func stabilizedMemoryReading(").replace("private func", "func", 1)
+          + "}\n}\n")
     monitor = "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift"
     write("SystemMonitorPlan.swift", "import Foundation\n"
           + "extension SystemMonitorPlanTests {\n"

@@ -149,9 +149,9 @@ enum MetricFormat {
         return percent(Double(used) / Double(total))
     }
 
-    /// Memory pressure as a 0...1 fraction from `kern.memorystatus_level`,
-    /// the percentage of memory the kernel still counts as available before
-    /// pressure. Anything outside 0...100 is not a reading, so the caller
+    /// Memory pressure as a 0...1 fraction, approximated as 100 −
+    /// `kern.memorystatus_level` (the percentage of memory the kernel still
+    /// counts as available before pressure); not Activity Monitor's figure. Anything outside 0...100 is not a reading, so the caller
     /// shows nothing instead of a made-up 0 or 100.
     static func memoryPressureFraction(availablePercent: Int32) -> Double? {
         guard (0...100).contains(availablePercent) else { return nil }

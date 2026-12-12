@@ -1297,6 +1297,7 @@ enum MenuBarRenderer {
         snapshot.memoryAppUsed = 100
         snapshot.memoryTotal = 100
         snapshot.memoryPressure = .normal
+        snapshot.memoryPressureFraction = 1
         snapshot.cpuTemperature = 125
         snapshot.gpuTemperature = 125
         snapshot.batteryTemperature = 125

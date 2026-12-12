@@ -25,6 +25,7 @@ struct MetricsTests {
                 MenuBarMemorySourceTests.run(suite)
                 ProcessNameContract.run(suite)
                 SystemMonitorCPUTests.run(suite)
+                SystemMonitorMemoryTests.run(suite)
                 SystemMonitorPlanTests.run(suite)
                 PowerRailTests.run(suite)
                 SystemSectionBreakdownTests.run(suite)

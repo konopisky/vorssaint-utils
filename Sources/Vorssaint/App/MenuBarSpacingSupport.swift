@@ -56,11 +56,16 @@ enum MenuBarUsageBarSupport {
     static let defaultNormalColor = "#64D2FF"
     static let defaultElevatedColor = "#FFD60A"
     static let defaultCriticalColor = "#FF453A"
+    /// A reading with no verdict of its own (memory pressure while the kernel
+    /// reports no level): gray, so it never looks like a warning.
+    static let neutralColor = "#8E8E93"
     static let defaultMediumThreshold = 70
     static let defaultHighThreshold = 90
 
     enum Level {
         case normal, elevated, critical
+        /// Only set explicitly; the usage thresholds never pick it.
+        case neutral
     }
 
     struct RGB: Equatable {
@@ -123,6 +128,8 @@ enum MenuBarUsageBarSupport {
         case .critical:
             return sanitizedColorHex(defaults.string(forKey: DefaultsKey.menuBarUsageBarCriticalColor),
                                      fallback: defaultCriticalColor)
+        case .neutral:
+            return neutralColor
         }
     }
 

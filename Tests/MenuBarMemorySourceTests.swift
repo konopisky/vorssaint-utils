@@ -99,8 +99,14 @@ enum MenuBarMemorySourceTests {
                      && MemoryPressure(kernelLevel: 2).usageBarLevel == .elevated
                      && MemoryPressure(kernelLevel: 4).usageBarLevel == .critical,
                      "the kernel's normal, warning and critical pick the gauge's three colors")
-        suite.expect(MemoryPressure(kernelLevel: 0).usageBarLevel == nil,
-                     "an unknown kernel level leaves the color to the usage thresholds")
+        suite.expect(MemoryPressure(kernelLevel: 0).usageBarLevel == .neutral,
+                     "an unknown kernel level is neutral, never a threshold verdict")
+        let defaults = UserDefaults.standard
+        suite.expect(MenuBarUsageBarSupport.currentColorHex(for: .neutral, defaults: defaults)
+                     == MenuBarUsageBarSupport.neutralColor,
+                     "the neutral gauge color is fixed gray, not a user threshold color")
+        suite.expect(MenuBarUsageBarSupport.level(for: 1) != .neutral && MenuBarUsageBarSupport.level(for: 0) != .neutral,
+                     "the usage thresholds never pick the neutral color")
     }
 
     // MARK: Settings
@@ -155,6 +161,17 @@ enum MenuBarMemorySourceTests {
                          && (appearance == "values" ? withoutDotChoice?.dot == .warning : withoutDotChoice?.dot == nil),
                          "\(appearance): pressure ignores the usage dot setting")
             defaults.removeObject(forKey: DefaultsKey.menuBarMemoryStyle)
+
+            // 95 % pressure would cross the usage thresholds, but without a
+            // kernel level the gauge must not turn yellow or red.
+            let unknown = shown(snapshot(pressure: .unknown, fraction: 0.95))
+            if appearance == "values" {
+                suite.expect(unknown?.value == "95%" && unknown?.dot == .unknown,
+                             "values: pressure without a kernel level shows a gray dot")
+            } else {
+                suite.expect(unknown?.fraction == .some(0.95) && unknown?.level == .neutral,
+                             "bars: pressure without a kernel level fills neutral, not by usage thresholds")
+            }
 
             let missing = shown(snapshot(pressure: .normal, fraction: nil))
             if appearance == "values" {

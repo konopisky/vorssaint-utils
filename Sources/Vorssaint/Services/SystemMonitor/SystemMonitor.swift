@@ -21,14 +21,14 @@ enum MemoryPressure {
         }
     }
 
-    /// The menu bar gauge colors pressure by the kernel's own level instead
-    /// of the generic usage thresholds; with no level it falls back to them.
-    var usageBarLevel: MenuBarUsageBarSupport.Level? {
+    /// The menu bar gauge colors pressure by the kernel's own level, never
+    /// by the generic usage thresholds: without a level it stays neutral.
+    var usageBarLevel: MenuBarUsageBarSupport.Level {
         switch self {
         case .normal: return .normal
         case .warning: return .elevated
         case .critical: return .critical
-        case .unknown: return nil
+        case .unknown: return .neutral
         }
     }
 }
@@ -61,8 +61,10 @@ struct SystemSnapshot {
     var memoryCached: UInt64?
     var memorySwapUsed: UInt64?
     var memoryPressure: MemoryPressure = .unknown
-    /// 0...1, from `kern.memorystatus_level` (memory available before
-    /// pressure). Nil when the kernel gives no reading, never a stand-in 0.
+    /// 0...1, approximated as 100 − `kern.memorystatus_level` (memory
+    /// available before pressure); not the same figure as Activity Monitor's
+    /// Memory Pressure graph. Nil when the kernel gives no reading, never a
+    /// stand-in 0.
     var memoryPressureFraction: Double?
     var fanSpeeds: [Double] = []
 
@@ -1077,7 +1079,9 @@ final class SystemMonitor: ObservableObject {
         case .unknown:
             break
         }
-        if let pressureFraction { held.pressureFraction = pressureFraction }
+        // The held usage may outlive a few failed reads; the pressure value
+        // may not: a failed sysctl is no reading now.
+        held.pressureFraction = pressureFraction
         memoryCache = held
         return (held, false)
     }
