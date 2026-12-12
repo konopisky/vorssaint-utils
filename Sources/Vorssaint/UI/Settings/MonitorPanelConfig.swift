@@ -42,6 +42,8 @@ struct MonitorPanelConfig: View {
 
     @AppStorage(DefaultsKey.monitorShowPower) private var showPower = true
     @AppStorage(DefaultsKey.monitorPwrSystem) private var pwrSystem = true
+    @AppStorage(DefaultsKey.monitorPwrCPU) private var pwrCPU = true
+    @AppStorage(DefaultsKey.monitorPwrGPU) private var pwrGPU = true
     @AppStorage(DefaultsKey.monitorPwrAdapter) private var pwrAdapter = true
     @AppStorage(DefaultsKey.monitorPwrBattery) private var pwrBattery = true
     @AppStorage(DefaultsKey.monitorPwrTimeRemaining) private var pwrTimeRemaining = true
@@ -56,6 +58,8 @@ struct MonitorPanelConfig: View {
     @AppStorage(DefaultsKey.monitorGraphNetwork) private var graphNetwork = true
     @AppStorage(DefaultsKey.monitorGraphDisk) private var graphDisk = true
     @AppStorage(DefaultsKey.monitorGraphPower) private var graphPower = true
+    @AppStorage(DefaultsKey.monitorGraphCPUPower) private var graphCPUPower = true
+    @AppStorage(DefaultsKey.monitorGraphGPUPower) private var graphGPUPower = true
     @AppStorage(DefaultsKey.monitorGraphBattery) private var graphBattery = true
 
     var body: some View {
@@ -162,6 +166,16 @@ struct MonitorPanelConfig: View {
         case .power:
             itemTile(l10n.s.powerSystem, symbol: "bolt", value: $pwrSystem, available: available,
                      options: AnyView(chartOption($graphPower)), summary: chartSummary(graphPower))
+            if PowerSampler.hasCPURailPower {
+                itemTile(FeatureStrings.powerRails(l10n.language).cpuPower, symbol: MenuBarMetric.cpuPower.symbolName,
+                         value: $pwrCPU, available: available,
+                         options: AnyView(chartOption($graphCPUPower)), summary: chartSummary(graphCPUPower))
+            }
+            if PowerSampler.hasGPURailPower {
+                itemTile(FeatureStrings.powerRails(l10n.language).gpuPower, symbol: MenuBarMetric.gpuPower.symbolName,
+                         value: $pwrGPU, available: available,
+                         options: AnyView(chartOption($graphGPUPower)), summary: chartSummary(graphGPUPower))
+            }
             itemTile(l10n.s.powerAdapter, symbol: "powerplug", value: $pwrAdapter, available: available)
             if PowerSampler.hasInternalBattery {
                 itemTile(l10n.s.batteryCharge, symbol: "battery.75percent", value: $sysBattery, available: available,
@@ -245,6 +259,12 @@ struct MonitorPanelConfig: View {
         if AppFeature.monitorPower.isAvailable {
             block(.power, title: l10n.s.powerSection, master: $showPower) {
                 Toggle(l10n.s.powerSystem, isOn: $pwrSystem)
+                if PowerSampler.hasCPURailPower {
+                    Toggle(FeatureStrings.powerRails(l10n.language).cpuPower, isOn: $pwrCPU)
+                }
+                if PowerSampler.hasGPURailPower {
+                    Toggle(FeatureStrings.powerRails(l10n.language).gpuPower, isOn: $pwrGPU)
+                }
                 Toggle(l10n.s.powerAdapter, isOn: $pwrAdapter)
                 if PowerSampler.hasInternalBattery {
                     Toggle(l10n.s.batteryCharge, isOn: $sysBattery)

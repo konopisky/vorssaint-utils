@@ -433,6 +433,8 @@ enum DefaultsKey {
     static let menuBarPeripheralBattery = "menuBarPeripheralBattery"
     static let menuBarConnectedDevices = "menuBarConnectedDevices"
     static let menuBarPower = "menuBarPower"
+    static let menuBarCPUPower = "menuBarCPUPower"
+    static let menuBarGPUPower = "menuBarGPUPower"
     static let menuBarFanSpeed = "menuBarFanSpeed"
     static let menuBarPreset = "menuBarPreset"           // dense
     static let menuBarMetricSpacing = "menuBarMetricSpacing" // standard | compact
@@ -485,6 +487,8 @@ enum DefaultsKey {
     static let monitorGraphNetwork = "monitorGraphNetwork"
     static let monitorGraphDisk = "monitorGraphDisk"
     static let monitorGraphPower = "monitorGraphPower"
+    static let monitorGraphCPUPower = "monitorGraphCPUPower"
+    static let monitorGraphGPUPower = "monitorGraphGPUPower"
     static let monitorGraphBattery = "monitorGraphBattery"
     static let monitorGraphScale = "monitorGraphScale"
     // System monitor — per-item visibility inside each panel section.
@@ -510,6 +514,8 @@ enum DefaultsKey {
     static let monitorDiskTools = "monitorDiskTools"
     static let monitorPwrTemperature = "monitorPwrTemperature"
     static let monitorPwrSystem = "monitorPwrSystem"
+    static let monitorPwrCPU = "monitorPwrCPU"
+    static let monitorPwrGPU = "monitorPwrGPU"
     static let monitorPwrAdapter = "monitorPwrAdapter"
     static let monitorPwrBattery = "monitorPwrBattery"
     static let monitorPwrTimeRemaining = "monitorPwrTimeRemaining"
@@ -1264,7 +1270,7 @@ enum Defaults {
         "gpu", "gpuTemperature",
         "memory",
         "battery", "batteryTime", "batteryTemperature", "peripheralBattery",
-        "network", "diskUsage", "diskActivity", "connectedDevices", "power", "fanSpeed",
+        "network", "diskUsage", "diskActivity", "connectedDevices", "power", "cpuPower", "gpuPower", "fanSpeed",
     ]
     static let allowedMenuBarLabelStyles = ["compact", "classic"]
     static let allowedMenuBarMemoryStyles = ["dot", "percent", "both"]
@@ -1753,6 +1759,8 @@ enum Defaults {
         DefaultsKey.menuBarPeripheralBattery: false,
         DefaultsKey.menuBarConnectedDevices: false,
         DefaultsKey.menuBarFanSpeed: false,
+        DefaultsKey.menuBarCPUPower: false,
+        DefaultsKey.menuBarGPUPower: false,
         DefaultsKey.menuBarPreset: "dense",
         DefaultsKey.menuBarMetricSpacing: "compact",  // owner's call: compact by default in 3.1.8
         DefaultsKey.menuBarMetricAppearance: "values",
@@ -1798,6 +1806,8 @@ enum Defaults {
         DefaultsKey.monitorGraphNetwork: true,
         DefaultsKey.monitorGraphDisk: true,
         DefaultsKey.monitorGraphPower: true,
+        DefaultsKey.monitorGraphCPUPower: true,
+        DefaultsKey.monitorGraphGPUPower: true,
         DefaultsKey.monitorGraphBattery: true,
         DefaultsKey.monitorGraphScale: true,
         // Every per-item block shows by default; users hide what they don't want.
@@ -1823,6 +1833,8 @@ enum Defaults {
         DefaultsKey.monitorDiskTools: true,
         DefaultsKey.monitorPwrTemperature: true,
         DefaultsKey.monitorPwrSystem: true,
+        DefaultsKey.monitorPwrCPU: true,
+        DefaultsKey.monitorPwrGPU: true,
         DefaultsKey.monitorPwrAdapter: true,
         DefaultsKey.monitorPwrBattery: true,
         DefaultsKey.monitorPwrTimeRemaining: true,
@@ -2138,6 +2150,7 @@ enum Defaults {
         migrateLegacyKeyboardDebounceWindow(in: defaults)
         migrateUtilityOrderForScreenshot(in: defaults)
         migrateUtilityOrderForAppUpdates(in: defaults)
+        migrateRailPowerOrders(in: defaults)
         migrateScreenshotOpenEditorDirectly(in: defaults)
         migrateUnifiedScreenCaptureShortcut(in: defaults)
         migrateRestoredScreenCaptureShortcuts(in: defaults)
@@ -2586,6 +2599,28 @@ enum Defaults {
         }
         defaults.set(utilityOrderWithAppUpdates(storedOrder).joined(separator: ","),
                      forKey: DefaultsKey.panelUtilityOrder)
+    }
+
+    /// CPU and GPU power join a layout the user already arranged right after
+    /// the reading they split, System in the Power card and Power in the menu
+    /// bar, instead of at the end where the order sanitizer would put them.
+    static func migrateRailPowerOrders(in defaults: UserDefaults) {
+        for (key, anchor) in [(DefaultsKey.panelPowerOrder, "system"), (DefaultsKey.menuBarMetricOrder, "power")] {
+            guard let storedOrder = defaults.object(forKey: key) as? String, !storedOrder.isEmpty else { continue }
+            let migrated = orderWithRailPower(storedOrder, after: anchor)
+            if migrated.joined(separator: ",") != storedOrder {
+                defaults.set(migrated.joined(separator: ","), forKey: key)
+            }
+        }
+    }
+
+    static func orderWithRailPower(_ storedOrder: String, after anchor: String) -> [String] {
+        var ids = storedOrder.split(separator: ",").map(String.init)
+        let missing = ["cpuPower", "gpuPower"].filter { !ids.contains($0) }
+        guard !missing.isEmpty else { return ids }
+        let position = ids.firstIndex(of: anchor).map { $0 + 1 } ?? ids.count
+        ids.insert(contentsOf: missing, at: position)
+        return ids
     }
 
     static func utilityOrderWithAppUpdates(_ storedOrder: String) -> [String] {

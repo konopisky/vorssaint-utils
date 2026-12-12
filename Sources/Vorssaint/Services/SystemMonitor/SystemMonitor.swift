@@ -79,6 +79,8 @@ struct SystemSnapshot {
     var diskReadHistory: [Double] = []     // bytes/sec
     var diskWriteHistory: [Double] = []    // bytes/sec
     var systemPowerHistory: [Double] = []  // watts
+    var cpuPowerHistory: [Double] = []     // watts, CPU supply rail
+    var gpuPowerHistory: [Double] = []     // watts, GPU supply rail
     var batteryHistory: [Double] = []      // 0...1 charge level
 }
 
@@ -226,6 +228,8 @@ final class SystemMonitor: ObservableObject {
     private var diskReadHistory: MetricHistory
     private var diskWriteHistory: MetricHistory
     private var powerHistory: MetricHistory
+    private var cpuPowerHistory: MetricHistory
+    private var gpuPowerHistory: MetricHistory
     private var batteryHistory: MetricHistory
     private var powerSourceRunLoopSource: CFRunLoopSource?
 
@@ -239,6 +243,8 @@ final class SystemMonitor: ObservableObject {
         diskReadHistory = MetricHistory(capacity: historyCapacity)
         diskWriteHistory = MetricHistory(capacity: historyCapacity)
         powerHistory = MetricHistory(capacity: historyCapacity)
+        cpuPowerHistory = MetricHistory(capacity: historyCapacity)
+        gpuPowerHistory = MetricHistory(capacity: historyCapacity)
         batteryHistory = MetricHistory(capacity: historyCapacity)
         if PowerSampler.hasInternalBattery {
             installPowerSourceObserver()
@@ -579,12 +585,18 @@ final class SystemMonitor: ObservableObject {
             || defaults.bool(forKey: DefaultsKey.menuBarDiskUsage)
             || defaults.bool(forKey: DefaultsKey.menuBarDiskActivity)
             || alertDisk
+        // CPU and GPU power ride on the same power reading, so pinning either
+        // alone keeps it sampling with the panel closed. Off on a Mac without
+        // that rail, so a stale pin there never wakes the power sampler.
+        let menuBarRailPower = (PowerSampler.hasCPURailPower && defaults.bool(forKey: DefaultsKey.menuBarCPUPower))
+            || (PowerSampler.hasGPURailPower && defaults.bool(forKey: DefaultsKey.menuBarGPUPower))
         plan.needPower = panelNeedsPower || panelBattery
             || defaults.bool(forKey: DefaultsKey.menuBarPower)
+            || menuBarRailPower
             || (hasInternalBattery && defaults.bool(forKey: DefaultsKey.menuBarBattery))
             || (hasInternalBattery && defaults.bool(forKey: DefaultsKey.menuBarBatteryTime))
             || alertBattery
-        plan.needPowerDraw = defaults.bool(forKey: DefaultsKey.menuBarPower)
+        plan.needPowerDraw = defaults.bool(forKey: DefaultsKey.menuBarPower) || menuBarRailPower
         plan.needPeripheralBattery = menuPanelNeeds.peripheralBattery || notchAccessoryMonitoring
             || (menuPanelNeeds.powerCard && defaults.bool(forKey: DefaultsKey.monitorPwrPeripherals))
             || defaults.bool(forKey: DefaultsKey.menuBarPeripheralBattery)
@@ -854,6 +866,10 @@ final class SystemMonitor: ObservableObject {
                     self.lastPowerReading = power
                     next.power = power
                     if let watts = power.systemWatts { self.powerHistory.push(watts) }
+                    // Only a real rail reading joins its history; a missed
+                    // read leaves a gap rather than a made-up 0 W.
+                    if let watts = power.cpuWatts { self.cpuPowerHistory.push(watts) }
+                    if let watts = power.gpuWatts { self.gpuPowerHistory.push(watts) }
                     if let charge = power.chargePercent { self.batteryHistory.push(Double(charge) / 100.0) }
                 } else {
                     next.power = self.lastPowerReading
@@ -975,6 +991,10 @@ final class SystemMonitor: ObservableObject {
                 ? self.diskWriteHistory.publishedValues(whileVisible: foregroundSampling) : []
             next.systemPowerHistory = plan.needPower
                 ? self.powerHistory.publishedValues(whileVisible: foregroundSampling) : []
+            next.cpuPowerHistory = plan.needPower
+                ? self.cpuPowerHistory.publishedValues(whileVisible: foregroundSampling) : []
+            next.gpuPowerHistory = plan.needPower
+                ? self.gpuPowerHistory.publishedValues(whileVisible: foregroundSampling) : []
             next.batteryHistory = plan.needPower
                 ? self.batteryHistory.publishedValues(whileVisible: foregroundSampling) : []
 

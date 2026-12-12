@@ -240,7 +240,8 @@ enum NotchDestinationContract {
         let families: [(MetricDetailKind, AppFeature)] = [
             (.cpu, .monitorCPU), (.gpu, .monitorGPU), (.memory, .monitorMemory),
             (.network, .monitorNetwork), (.disk, .monitorDisk),
-            (.battery, .monitorPower), (.power, .monitorPower), (.fan, .fanControl),
+            (.battery, .monitorPower), (.power, .monitorPower),
+            (.cpuPower, .monitorPower), (.gpuPower, .monitorPower), (.fan, .fanControl),
             (.connectedDevices, .connectedDevices),
         ]
         for (metric, feature) in families {

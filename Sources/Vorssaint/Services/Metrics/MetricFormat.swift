@@ -364,6 +364,33 @@ enum MetricFormat {
         return -batteryWatts
     }
 
+    /// A CPU or GPU supply-rail reading (SMC PC0R / PG0R). Zero is a real
+    /// reading: a switched-off discrete GPU draws nothing. A missing,
+    /// negative, non-finite or implausibly large value is no reading at all,
+    /// so it never reaches the UI or the history as a fake 0 W.
+    static func railPowerWatts(_ raw: Double?) -> Double? {
+        guard let raw, raw.isFinite, raw >= 0, raw < maximumRailPowerWatts else { return nil }
+        return raw
+    }
+
+    static let maximumRailPowerWatts: Double = 500
+
+    /// Models whose PC0R / PG0R meaning was checked against a read-only SMC
+    /// dump. Only these read the rails; add a model only with that evidence.
+    /// An Intel build under Rosetta reports an Apple silicon model and stays out.
+    static let verifiedRailPowerModels: Set<String> = ["MacBookPro16,1"]
+
+    static func railPowerMappingVerified(model: String?, isIntel: Bool) -> Bool {
+        guard isIntel, let model else { return false }
+        return verifiedRailPowerModels.contains(model)
+    }
+
+    /// Graph ceiling for a rail history. A floor of 5 W keeps an idle rail's
+    /// fraction-of-a-watt noise from filling the whole graph.
+    static func railPowerGraphCeiling(_ history: [Double]) -> Double {
+        graphCeiling(max(history.max() ?? 0, 5), unitStep: 1000)
+    }
+
     /// DC-In can include connected devices even without a battery. Keep the
     /// desktop rail fallback in adapter input, separate from system power.
     static func adapterPowerWatts(measured: Double?,

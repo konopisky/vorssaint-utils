@@ -5,7 +5,7 @@ import AppKit
 
 /// A live reading the user can pin next to the menu bar icon.
 enum MenuBarMetric: String, CaseIterable, Identifiable {
-    case cpu, gpu, memory, cpuTemperature, gpuTemperature, batteryTemperature, network, diskUsage, diskActivity, battery, batteryTime, peripheralBattery, power, fanSpeed, connectedDevices
+    case cpu, gpu, memory, cpuTemperature, gpuTemperature, batteryTemperature, network, diskUsage, diskActivity, battery, batteryTime, peripheralBattery, power, cpuPower, gpuPower, fanSpeed, connectedDevices
 
     var id: String { rawValue }
 
@@ -24,6 +24,8 @@ enum MenuBarMetric: String, CaseIterable, Identifiable {
         case .batteryTime: return DefaultsKey.menuBarBatteryTime
         case .peripheralBattery: return DefaultsKey.menuBarPeripheralBattery
         case .power: return DefaultsKey.menuBarPower
+        case .cpuPower: return DefaultsKey.menuBarCPUPower
+        case .gpuPower: return DefaultsKey.menuBarGPUPower
         case .connectedDevices: return DefaultsKey.menuBarConnectedDevices
         case .fanSpeed: return DefaultsKey.menuBarFanSpeed
         }
@@ -45,6 +47,8 @@ enum MenuBarMetric: String, CaseIterable, Identifiable {
         case .peripheralBattery: return "keyboard"
         case .connectedDevices: return "cable.connector"
         case .power: return "powerplug.fill"
+        case .cpuPower: return "bolt.horizontal"
+        case .gpuPower: return "bolt.horizontal.fill"
         case .fanSpeed: return "fanblades"
         }
     }
@@ -65,6 +69,8 @@ enum MenuBarMetric: String, CaseIterable, Identifiable {
         case .peripheralBattery: return strings.monitorShowPeripheralBattery
         case .connectedDevices: return FeatureStrings.connectedDevices(L10n.shared.language).title
         case .power: return strings.monitorShowPowerLabel
+        case .cpuPower: return FeatureStrings.powerRails(L10n.shared.language).cpuPower
+        case .gpuPower: return FeatureStrings.powerRails(L10n.shared.language).gpuPower
         case .fanSpeed: return FeatureStrings.fanControl(L10n.shared.language).menuBarTitle
         }
     }
@@ -74,7 +80,7 @@ enum MenuBarMetric: String, CaseIterable, Identifiable {
         .gpu, .gpuTemperature,
         .memory,
         .battery, .batteryTime, .batteryTemperature, .peripheralBattery,
-        .network, .diskUsage, .diskActivity, .connectedDevices, .power, .fanSpeed,
+        .network, .diskUsage, .diskActivity, .connectedDevices, .power, .cpuPower, .gpuPower, .fanSpeed,
     ]
 
     static func order(in defaults: UserDefaults) -> [MenuBarMetric] {
@@ -98,7 +104,8 @@ enum MenuBarMetric: String, CaseIterable, Identifiable {
         case .network: return .monitorNetwork
         case .diskUsage, .diskActivity: return .monitorDisk
         case .connectedDevices: return .connectedDevices
-        case .battery, .batteryTime, .batteryTemperature, .peripheralBattery, .power: return .monitorPower
+        case .battery, .batteryTime, .batteryTemperature, .peripheralBattery, .power, .cpuPower, .gpuPower:
+            return .monitorPower
         case .fanSpeed: return .fanControl
         }
     }
@@ -109,6 +116,10 @@ enum MenuBarMetric: String, CaseIterable, Identifiable {
             return PowerSampler.hasInternalBattery
         case .fanSpeed:
             return SystemMonitor.fanTelemetryAvailable
+        case .cpuPower:
+            return PowerSampler.hasCPURailPower
+        case .gpuPower:
+            return PowerSampler.hasGPURailPower
         default:
             return true
         }
@@ -588,6 +599,17 @@ enum MenuBarRenderer {
                                                 style: style,
                                                 pressure: nil)])
                 }
+            case .cpuPower, .gpuPower:
+                // The unit tells these apart from CPU and GPU usage; a rail
+                // that was not read shows nothing rather than 0W.
+                let watts = metric == .cpuPower ? snapshot.power?.cpuWatts : snapshot.power?.gpuWatts
+                if let watts {
+                    groups.append([.metricBlock(label: metric == .cpuPower ? "CPU" : "GPU",
+                                                value: MetricFormat.wattsCompact(watts),
+                                                minimumValue: "99W",
+                                                style: style,
+                                                pressure: nil)])
+                }
             case .fanSpeed:
                 if let value = FanControlPolicy.menuBarValue(for: snapshot.fanSpeeds) {
                     let minimumValue = Array(repeating: "20000", count: snapshot.fanSpeeds.count)
@@ -671,8 +693,8 @@ enum MenuBarRenderer {
             return DiskMenuBarStyle.current.showsPercentage ? 11 : 14
         case (_, .diskActivity):
             return 15      // R1.0G + W1.0G
-        case (_, .battery), (_, .power):
-            return 11      // symbol + " BAT 100%" / " PWR 99W"
+        case (_, .battery), (_, .power), (_, .cpuPower), (_, .gpuPower):
+            return 11      // symbol + " BAT 100%" / " PWR 99W" / " CPU 99W"
         case (_, .batteryTime):
             return 12      // clock symbol + "99h 59m"
         case (_, .connectedDevices):

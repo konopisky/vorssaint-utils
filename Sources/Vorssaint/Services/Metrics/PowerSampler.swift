@@ -11,6 +11,11 @@ struct PowerReading {
     var systemWatts: Double?       // total the Mac is consuming (SMC PSTR)
     var adapterWatts: Double?      // adapter input, including connected devices (SMC PDTR or desktop PD0R)
     var adapterMaxWatts: Double?   // the charger's rated wattage
+    /// CPU and GPU supply rails (SMC PC0R / PG0R), read only where that
+    /// mapping is verified. A rail is not the chip's exact own draw; 0 W is
+    /// valid, nil means the rail was not read.
+    var cpuWatts: Double?
+    var gpuWatts: Double?
     var batteryWatts: Double?      // + charging, - discharging
     var chargePercent: Int?        // current charge level
     var timeRemainingSeconds: TimeInterval? // system estimate while discharging
@@ -22,6 +27,7 @@ struct PowerReading {
 
     var isEmpty: Bool {
         systemWatts == nil && adapterWatts == nil && adapterMaxWatts == nil
+            && cpuWatts == nil && gpuWatts == nil
             && batteryWatts == nil && !hasBattery
     }
 }
@@ -51,6 +57,8 @@ final class PowerSampler {
     private var systemKey: SMCClient.Key?
     private var adapterKey: SMCClient.Key?
     private var dcInRailKey: SMCClient.Key?
+    private var cpuRailKey: SMCClient.Key?
+    private var gpuRailKey: SMCClient.Key?
     private var resolvedKeys = false
     private var batteryService: io_service_t = 0
 
@@ -61,6 +69,30 @@ final class PowerSampler {
     private static let systemPowerKey = "PSTR"
     private static let adapterPowerKey = "PDTR"
     private static let dcInRailPowerKey = "PD0R"
+
+    /// `PC0R` / `PG0R` are the CPU and GPU supply rails. The mapping is
+    /// verified only on the models in `MetricFormat.verifiedRailPowerModels`
+    /// (an Intel MacBookPro16,1, against its SMC dump). Anywhere else the
+    /// codes are never read and the CPU/GPU power metrics simply do not exist.
+    static let cpuRailPowerKey = "PC0R"
+    static let gpuRailPowerKey = "PG0R"
+
+    /// Whether this Mac reports each rail. Resolved once per launch: the SMC
+    /// key set does not change while the Mac is running.
+    private static let railPowerSupport: (cpu: Bool, gpu: Bool) = {
+        #if arch(x86_64)
+        let isIntel = true
+        #else
+        let isIntel = false
+        #endif
+        guard MetricFormat.railPowerMappingVerified(model: TemperatureSensorSelector.modelIdentifier,
+                                                    isIntel: isIntel),
+              let client = SMCClient() else { return (false, false) }
+        return (client.key(named: cpuRailPowerKey) != nil, client.key(named: gpuRailPowerKey) != nil)
+    }()
+
+    static var hasCPURailPower: Bool { railPowerSupport.cpu }
+    static var hasGPURailPower: Bool { railPowerSupport.gpu }
 
     init(smc: SMCClient?) {
         self.smc = smc
@@ -84,9 +116,13 @@ final class PowerSampler {
                 if !Self.hasInternalBattery {
                     dcInRailKey = smc.key(named: Self.dcInRailPowerKey)
                 }
+                if Self.hasCPURailPower { cpuRailKey = smc.key(named: Self.cpuRailPowerKey) }
+                if Self.hasGPURailPower { gpuRailKey = smc.key(named: Self.gpuRailPowerKey) }
             }
             reading.systemWatts = plausibleWatts(systemKey)
             reading.adapterWatts = plausibleWatts(adapterKey)
+            reading.cpuWatts = railWatts(cpuRailKey)
+            reading.gpuWatts = railWatts(gpuRailKey)
             if reading.adapterWatts == nil {
                 dcInRailWatts = plausibleWatts(dcInRailKey)
             }
@@ -157,6 +193,12 @@ final class PowerSampler {
     private func plausibleWatts(_ key: SMCClient.Key?) -> Double? {
         guard let key, let smc, let watts = smc.readValue(key), watts > 0, watts < 1000 else { return nil }
         return watts
+    }
+
+    /// Rails, unlike the totals, may legitimately read 0 W.
+    private func railWatts(_ key: SMCClient.Key?) -> Double? {
+        guard let key, let smc else { return nil }
+        return MetricFormat.railPowerWatts(smc.readValue(key))
     }
 
     private func batteryProperties() -> [String: Any]? {
