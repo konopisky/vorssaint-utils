@@ -174,15 +174,38 @@ enum TemperatureSensorSelector {
             return appleM4ProMaxCPUCoreKeys.contains(key)
         case .appleM5Family:
             return appleM5CPUCoreKeys.contains(key)
-        case .unmappedAppleSilicon, .generic:
+        case .generic:
+            #if arch(x86_64)
+            return key.range(of: "^TC[0-9A-F]C$",
+                             options: .regularExpression) != nil
+            #else
+            return false
+            #endif
+        case .unmappedAppleSilicon:
             return false
         }
     }
 
     static func isCPUTemperatureKey(_ key: String,
                                     platform: CPUTemperaturePlatform) -> Bool {
+        #if arch(x86_64)
+        if isCPUCoreKey(key, platform: .generic) {
+            return true
+        }
+        if ["TCMX", "TCXC", "TC0P"].contains(key) {
+            return true
+        }
+        #endif
         if key.hasPrefix("Tp") || key.hasPrefix("Te") { return true }
         return platform == .appleM3Family && key.hasPrefix("Tf")
+    }
+
+    static func isGPUTemperatureKey(_ key: String) -> Bool {
+        #if arch(x86_64)
+        return ["TCGC", "TGDD", "TG0D", "TG1D"].contains(key)
+        #else
+        return key.hasPrefix("Tg")
+        #endif
     }
 
     static func stabilizedTemperature(_ reading: Double?,
