@@ -61,6 +61,7 @@ enum MenuBarBatteryWarningTests {
         defaults.set(true, forKey: DefaultsKey.menuBarCombineTemperatures)
         segmentContracts(suite, defaults: defaults)
         imageContracts(suite, defaults: defaults)
+        geometryContracts(suite)
     }
 
     private static func snapshot(_ percent: Int? = 10, temperature: Double? = 35, plugged: Bool = false) -> SystemSnapshot {
@@ -158,6 +159,68 @@ enum MenuBarBatteryWarningTests {
                      && memory.map { matchingPixels($0, color: .systemYellow) > 0 && matchingPixels($0, color: .systemRed) == 0 } == true,
                      "other metric blocks retain the default warning and their existing pressure color")
         Renderer.overrideSegments = nil
+    }
+
+    /// The glyph keeps the system battery icon's optical size and every
+    /// charge, charging and warning state keeps one block size.
+    private static func geometryContracts(_ suite: TestSuite) {
+        defer { Renderer.overrideSegments = nil }
+        for style in [MenuBarBlockStyle.readable, .dense] {
+            func block(_ percent: Int, charging: Bool = false, warning: BatteryWarning = .none) -> NSImage? {
+                Renderer.overrideSegments = [.batteryBlock(percent: percent, isCharging: charging,
+                                                           externalConnected: charging, warning: warning, style: style)]
+                let attributed = Renderer.attributed(for: snapshot(), metrics: [.battery])
+                return (attributed.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.image
+            }
+            let images = [block(78), block(11), block(11, warning: .low), block(11, charging: true), block(7), block(100)]
+            guard images.allSatisfy({ $0 != nil }) else {
+                suite.expect(false, "battery readings produce image attachments (\(style))")
+                continue
+            }
+            let sizes = images.map { $0!.size }
+            suite.expect(sizes[0] == sizes[1] && sizes[1] == sizes[2] && sizes[2] == sizes[3],
+                         "charge drift, warnings and charging keep one block size (\(style))")
+            suite.expect(sizes[4].width < sizes[0].width && sizes[0].width < sizes[5].width
+                         && Set(sizes.map(\.height)).count == 1,
+                         "only a new digit count changes the width; no slot is kept for 100% (\(style))")
+            let glyph = Renderer.batteryGlyphSize(style: style)
+            guard let plain = inkBounds(images[0]!, maxX: glyph.width),
+                  let charging = inkBounds(images[3]!, maxX: glyph.width),
+                  let empty = inkBounds(images[4]!, maxX: glyph.width) else {
+                suite.expect(false, "the battery glyph draws ink (\(style))")
+                continue
+            }
+            suite.expect(plain.height >= 17 && plain.height / plain.width > 1.5,
+                         "the battery stands upright at the usage gauges' height (\(style)): \(plain)")
+            suite.expect(plain == charging && plain == empty,
+                         "the bolt and the fill level stay inside the battery outline (\(style))")
+            suite.expect(plain.maxX <= glyph.width + 0.5,
+                         "the battery glyph stays clear of the percentage (\(style))")
+        }
+    }
+
+    /// Bounding box, in points, of drawn pixels left of `maxX`.
+    private static func inkBounds(_ image: NSImage, maxX: CGFloat) -> NSRect? {
+        let scale: CGFloat = 2
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
+                                      pixelsWide: Int(ceil(image.size.width * scale)), pixelsHigh: Int(ceil(image.size.height * scale)),
+                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        bitmap.size = image.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        image.draw(in: NSRect(origin: .zero, size: image.size), from: .zero, operation: .copy, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        var minX = Int.max, minY = Int.max, maxXPixel = -1, maxY = -1
+        for x in 0..<min(bitmap.pixelsWide, Int(ceil(maxX * scale)) + 4) {
+            for y in 0..<bitmap.pixelsHigh where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 {
+                minX = min(minX, x); maxXPixel = max(maxXPixel, x)
+                minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxXPixel >= 0 else { return nil }
+        return NSRect(x: CGFloat(minX) / scale, y: CGFloat(minY) / scale,
+                      width: CGFloat(maxXPixel - minX + 1) / scale, height: CGFloat(maxY - minY + 1) / scale)
     }
 
     /// Force the actual NSImage drawing closure into a bitmap and inspect its

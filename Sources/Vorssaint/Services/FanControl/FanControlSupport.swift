@@ -455,14 +455,38 @@ enum FanControlPolicy {
         return values
     }
 
+    /// The menu bar shows one short reading whatever the fan count: the
+    /// fastest fan, compacted ("850", "5.1k", "12k"). Never an average, and
+    /// the label says when it is the maximum of several fans; the panel
+    /// detail keeps every fan's exact RPM.
     static func menuBarValue(for speeds: [Double]) -> String? {
-        guard !speeds.isEmpty, speeds.allSatisfy(validReading) else { return nil }
-        return speeds.map { String(Int($0.rounded())) }.joined(separator: "/")
+        guard !speeds.isEmpty, speeds.allSatisfy(validReading),
+              let fastest = speeds.max() else { return nil }
+        return compactRPM(fastest)
+    }
+
+    static func menuBarLabel(fanCount: Int) -> String {
+        fanCount > 1 ? "MAX RPM" : "RPM"
+    }
+
+    /// Widest text compactRPM can return (digits are monospaced), so the
+    /// block keeps one width from 0 to the sane maximum.
+    static let menuBarReservedValue = "8.8k"
+
+    static func compactRPM(_ rpm: Double) -> String {
+        let rounded = Int(rpm.rounded())
+        if rounded < 1_000 { return String(rounded) }
+        // 9_950 and up would print "10.0k": switch to whole thousands there.
+        if rounded < 9_950 {
+            let tenths = (rounded + 50) / 100
+            return "\(tenths / 10).\(tenths % 10)k"
+        }
+        return "\((rounded + 500) / 1_000)k"
     }
 
     static func menuBarWidthUnits(fanCount: Int) -> Int {
         guard (1...maximumFanCount).contains(fanCount) else { return 0 }
-        return 7 + fanCount * 5 + (fanCount - 1)
+        return 11      // symbol + " RPM 8.8k", one reading for any fan count
     }
 
     static func restoreReason(now: Date,

@@ -612,11 +612,9 @@ enum MenuBarRenderer {
                 }
             case .fanSpeed:
                 if let value = FanControlPolicy.menuBarValue(for: snapshot.fanSpeeds) {
-                    let minimumValue = Array(repeating: "20000", count: snapshot.fanSpeeds.count)
-                        .joined(separator: "/")
-                    groups.append([.metricBlock(label: "RPM",
+                    groups.append([.metricBlock(label: FanControlPolicy.menuBarLabel(fanCount: snapshot.fanSpeeds.count),
                                                 value: value,
-                                                minimumValue: minimumValue,
+                                                minimumValue: FanControlPolicy.menuBarReservedValue,
                                                 style: style,
                                                 pressure: nil)])
                 }
@@ -911,9 +909,8 @@ enum MenuBarRenderer {
         let cacheKey = "metric|\(label)|\(value)|\(minimumValue)|\(style)|\(pressureKey)|\(warning)" as NSString
         if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
 
-        let labelFont = NSFont.systemFont(ofSize: style == .readable ? 7.2 : 6.6, weight: .medium)
-        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: style == .readable ? 13.0 : 12.0,
-                                                         weight: .semibold)
+        let labelFont = metricBlockLabelFont(style: style)
+        let valueFont = metricBlockValueFont(style: style)
         let sizingLabelAttrs: [NSAttributedString.Key: Any] = [.font: labelFont]
         let sizingValueAttrs: [NSAttributedString.Key: Any] = [.font: valueFont]
         let labelSize = (label as NSString).size(withAttributes: sizingLabelAttrs)
@@ -933,7 +930,7 @@ enum MenuBarRenderer {
             var valueAttrs = dynamicTextAttributes(font: valueFont)
             if let warningColor = nsColor(for: warning) { valueAttrs[.foregroundColor] = warningColor }
             (label as NSString).draw(at: NSPoint(x: (width - labelSize.width) / 2,
-                                     y: style == .readable ? 12.9 : 12.0),
+                                     y: style == .readable ? 12.6 : 11.7),
                                      withAttributes: labelAttrs)
             var valueX = (width - drawnGroupWidth) / 2
             if let pressure {
@@ -1113,55 +1110,139 @@ enum MenuBarRenderer {
                                           warning: BatteryWarning,
                                           style: MenuBarBlockStyle) -> NSImage {
         let clampedPercent = max(0, min(100, percent))
-        let cacheKey = "battery|\(clampedPercent)|\(isCharging)|\(externalConnected)|\(warning)|\(style)" as NSString
+        let charging = isCharging || externalConnected
+        let cacheKey = "battery|\(clampedPercent)|\(charging)|\(warning)|\(style)" as NSString
         if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
 
-        let symbolName = BatteryPowerSupport.menuBarSymbol(percent: percent,
-                                                           isCharging: isCharging,
-                                                           externalConnected: externalConnected)
         let warningColor = nsColor(for: warning)
-        let symbolPointSize: CGFloat = style == .readable ? 17.0 : 15.5
-        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: style == .readable ? 13.0 : 12.0,
-                                                         weight: .semibold)
+        let valueFont = metricBlockValueFont(style: style)
         let value = "\(clampedPercent)%"
-        let sizingValueAttrs: [NSAttributedString.Key: Any] = [.font: valueFont]
-        let valueSize = (value as NSString).size(withAttributes: sizingValueAttrs)
-        let reservedValueSize = max(valueSize.width, ("100%" as NSString).size(withAttributes: sizingValueAttrs).width)
-        let symbolWidth: CGFloat = style == .readable ? 20 : 18
-        let gap: CGFloat = style == .readable ? 5 : 4
+        let valueSize = (value as NSString).size(withAttributes: [.font: valueFont])
+        // Digits are monospaced, so the width only changes when the digit
+        // count does (9 -> 10, 99 -> 100), never while the charge drifts,
+        // and no empty "100%" slot trails a short reading.
+        let reservedValueWidth = max(valueSize.width,
+                                     metricValueReservedWidth(minimumValue: MenuBarSpacingSupport.digitMatchedReserve(for: value),
+                                                              style: style))
+        let glyph = batteryGlyphSize(style: style)
+        let gap = batteryGlyphGap(style: style)
         let height: CGFloat = style == .readable ? 22 : 20
-        let imageSize = NSSize(width: ceil(symbolWidth + gap + reservedValueSize), height: height)
+        let imageSize = NSSize(width: ceil(glyph.width + gap + reservedValueWidth), height: height)
         let image = NSImage(size: imageSize, flipped: false) { rect in
             NSColor.clear.setFill()
             rect.fill()
-            let symbolConfig = NSImage.SymbolConfiguration(pointSize: symbolPointSize, weight: .regular)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [warningColor ?? .labelColor]))
-            if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-                .withSymbolConfiguration(symbolConfig) {
-                let symbolSize = symbol.size
-                // draw(in:) stretches the image to exactly fill the rect, so
-                // clamping only the width while leaving height at
-                // the symbol's full natural size squished wide glyphs like
-                // the battery icon. Scale both dimensions together to keep
-                // the glyph's own proportions.
-                let scale = min(symbolWidth / symbolSize.width, 1)
-                let drawSize = NSSize(width: symbolSize.width * scale, height: symbolSize.height * scale)
-                let symbolRect = NSRect(x: 0,
-                                        y: (height - drawSize.height) / 2,
-                                        width: drawSize.width,
-                                        height: drawSize.height)
-                symbol.draw(in: symbolRect)
-            }
+            drawBatteryGlyph(in: NSRect(x: 0, y: (height - glyph.height) / 2,
+                                        width: glyph.width, height: glyph.height),
+                             percent: clampedPercent,
+                             charging: charging,
+                             color: warningColor ?? .labelColor)
             var valueAttrs = dynamicTextAttributes(font: valueFont)
             if let warningColor { valueAttrs[.foregroundColor] = warningColor }
             let valueY = (height - valueSize.height) / 2
-            (value as NSString).draw(at: NSPoint(x: symbolWidth + gap, y: valueY),
+            (value as NSString).draw(at: NSPoint(x: glyph.width + gap, y: valueY),
                                      withAttributes: valueAttrs)
             return true
         }
         image.isTemplate = false
         blockImageCache.setObject(image, forKey: cacheKey, cost: blockImageCost(image))
         return image
+    }
+
+    /// The type scale every labelled metric block shares; the Settings
+    /// preview reads the same values so it cannot drift from the bar.
+    static func metricBlockLabelPointSize(style: MenuBarBlockStyle) -> CGFloat {
+        style == .readable ? 8.0 : 7.4
+    }
+
+    static func metricBlockValuePointSize(style: MenuBarBlockStyle) -> CGFloat {
+        style == .readable ? 13.0 : 12.0
+    }
+
+    static func metricBlockLabelFont(style: MenuBarBlockStyle) -> NSFont {
+        NSFont.systemFont(ofSize: metricBlockLabelPointSize(style: style), weight: .medium)
+    }
+
+    static func metricBlockValueFont(style: MenuBarBlockStyle) -> NSFont {
+        NSFont.monospacedDigitSystemFont(ofSize: metricBlockValuePointSize(style: style), weight: .semibold)
+    }
+
+    /// Width the value row keeps for its widest expected text.
+    static func metricValueReservedWidth(minimumValue: String, style: MenuBarBlockStyle) -> CGFloat {
+        guard !minimumValue.isEmpty else { return 0 }
+        return ceil((minimumValue as NSString).size(withAttributes: [.font: metricBlockValueFont(style: style)]).width)
+    }
+
+    /// An upright battery in the usage gauges' visual language (outline
+    /// weight, corner radius, height), so it reads as one family with the
+    /// CPU, GPU and RAM bars; the cap sits on top.
+    static func batteryGlyphSize(style: MenuBarBlockStyle) -> CGSize {
+        style == .readable ? CGSize(width: 11, height: 20) : CGSize(width: 10, height: 18)
+    }
+
+    static func batteryGlyphGap(style: MenuBarBlockStyle) -> CGFloat {
+        style == .readable ? 4 : 3
+    }
+
+    /// The glyph alone, for the Settings preview.
+    static func batteryGlyphImage(percent: Int, charging: Bool, warning: BatteryWarning,
+                                  style: MenuBarBlockStyle, color: NSColor = .labelColor) -> NSImage {
+        let size = batteryGlyphSize(style: style)
+        let image = NSImage(size: size, flipped: false) { rect in
+            drawBatteryGlyph(in: rect, percent: max(0, min(100, percent)), charging: charging,
+                             color: nsColor(for: warning) ?? color)
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
+    static func drawBatteryGlyph(in rect: NSRect, percent: Int, charging: Bool, color: NSColor) {
+        let lineWidth: CGFloat = 1.15
+        let capHeight: CGFloat = 1.6
+        let capWidth = (rect.width * 0.42).rounded()
+        let cap = NSRect(x: rect.midX - capWidth / 2, y: rect.maxY - capHeight,
+                         width: capWidth, height: capHeight)
+        let body = NSRect(x: rect.minX, y: rect.minY,
+                          width: rect.width, height: rect.height - capHeight - 0.4)
+        let outlineRect = body.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
+
+        color.setFill()
+        NSBezierPath(roundedRect: cap, xRadius: 0.8, yRadius: 0.8).fill()
+        color.setStroke()
+        let outline = NSBezierPath(roundedRect: outlineRect, xRadius: 2.2, yRadius: 2.2)
+        outline.lineWidth = lineWidth
+        outline.stroke()
+
+        let inner = outlineRect.insetBy(dx: 1.6, dy: 1.6)
+        if percent > 0 {
+            let fillHeight = max(1, inner.height * CGFloat(percent) / 100)
+            let fill = NSRect(x: inner.minX, y: inner.minY, width: inner.width, height: fillHeight)
+            NSBezierPath(roundedRect: fill, xRadius: 1.2, yRadius: 1.2).fill()
+        }
+
+        guard charging, let context = NSGraphicsContext.current else { return }
+        // Classic bolt, centered on the body; a clear outline cut first keeps
+        // it legible over the fill and the frame.
+        let boltWidth = body.width * 0.78
+        let boltHeight = body.height * 0.66
+        let origin = NSPoint(x: body.midX - boltWidth / 2, y: body.midY - boltHeight / 2)
+        let unit: [(CGFloat, CGFloat)] = [(0.62, 1.0), (0.12, 0.42), (0.46, 0.42),
+                                          (0.36, 0.0), (0.88, 0.6), (0.54, 0.6)]
+        let bolt = NSBezierPath()
+        for (index, point) in unit.enumerated() {
+            let p = NSPoint(x: origin.x + point.0 * boltWidth, y: origin.y + point.1 * boltHeight)
+            index == 0 ? bolt.move(to: p) : bolt.line(to: p)
+        }
+        bolt.close()
+        bolt.lineJoinStyle = .round
+        context.saveGraphicsState()
+        context.compositingOperation = .destinationOut
+        NSColor.black.setStroke()
+        bolt.lineWidth = 2.2
+        bolt.stroke()
+        context.restoreGraphicsState()
+        color.setFill()
+        bolt.fill()
     }
 
     private static func dynamicTextAttributes(font: NSFont) -> [NSAttributedString.Key: Any] {

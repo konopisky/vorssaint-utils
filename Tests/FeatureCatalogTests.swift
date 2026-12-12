@@ -1449,15 +1449,38 @@ enum FeatureCatalogTests {
                 && FanControlPolicy.telemetryReadings(expectedCount: 1, readings: [.infinity]) == nil
                 && FanControlPolicy.telemetryReadings(expectedCount: 1, readings: [-1]) == nil,
                "fan telemetry rejects no-fan, missing and malformed sensor sets")
-        suite.expect(FanControlPolicy.menuBarValue(for: [1_249.6]) == "1250"
-                && FanControlPolicy.menuBarValue(for: [1_200, 1_350]) == "1200/1350"
+        suite.expect(FanControlPolicy.menuBarValue(for: [0]) == "0"
+                && FanControlPolicy.menuBarValue(for: [999]) == "999"
+                && FanControlPolicy.menuBarValue(for: [999.6]) == "1.0k"
+                && FanControlPolicy.menuBarValue(for: [1_000]) == "1.0k"
+                && FanControlPolicy.menuBarValue(for: [1_249.6]) == "1.3k"
+                && FanControlPolicy.menuBarValue(for: [1_240]) == "1.2k"
+                && FanControlPolicy.menuBarValue(for: [9_949]) == "9.9k"
+                && FanControlPolicy.menuBarValue(for: [9_950]) == "10k"
+                && FanControlPolicy.menuBarValue(for: [20_000]) == "20k",
+               "fan RPM menu bar text is compact across 0, 999, 1000 and the sane maximum")
+        suite.expect(FanControlPolicy.menuBarValue(for: [5_059, 4_714]) == "5.1k"
+                && FanControlPolicy.menuBarValue(for: [1_200, 0, 3_480]) == "3.5k"
                 && FanControlPolicy.menuBarValue(for: []) == nil
-                && FanControlPolicy.menuBarValue(for: [.infinity]) == nil,
-               "fan RPM menu bar text supports one or several validated fans")
-        suite.expect(FanControlPolicy.menuBarWidthUnits(fanCount: 1) == 12
-                && FanControlPolicy.menuBarWidthUnits(fanCount: 2) == 18
-                && FanControlPolicy.menuBarWidthUnits(fanCount: 0) == 0,
-               "fan RPM menu bar width reserves one or several five-digit readings")
+                && FanControlPolicy.menuBarValue(for: [.infinity]) == nil
+                && FanControlPolicy.menuBarValue(for: [1_200, .nan]) == nil,
+               "several fans show the fastest one, never an average, and reject any invalid reading")
+        suite.expect(FanControlPolicy.menuBarLabel(fanCount: 1) == "RPM"
+                && FanControlPolicy.menuBarLabel(fanCount: 2) == "MAX RPM",
+               "the label says when the reading is the maximum of several fans")
+        let reserve = FanControlPolicy.menuBarReservedValue
+        let rpmFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        func rpmWidth(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: rpmFont]).width }
+        let samples: [Double] = [0, 7, 999, 1_000, 5_059, 9_949, 9_950, 12_345, 20_000]
+        suite.expect(samples.allSatisfy { rpmWidth(FanControlPolicy.compactRPM($0)) <= rpmWidth(reserve) + 0.01 }
+                && rpmWidth(reserve) < rpmWidth("5059/4714") / 2,
+               "the reserved RPM width fits every reading and is under half the old two-fan text")
+        suite.expect(FanControlPolicy.menuBarWidthUnits(fanCount: 1) == 11
+                && FanControlPolicy.menuBarWidthUnits(fanCount: 2) == 11
+                && FanControlPolicy.menuBarWidthUnits(fanCount: FanControlPolicy.maximumFanCount) == 11
+                && FanControlPolicy.menuBarWidthUnits(fanCount: 0) == 0
+                && FanControlPolicy.menuBarWidthUnits(fanCount: FanControlPolicy.maximumFanCount + 1) == 0,
+               "fan RPM menu bar width stays one short reading for any supported fan count")
 
         let floatRPM = SMCValueCodec.encode(4_850, type: "flt ", size: 4)
         suite.expect(floatRPM.flatMap { SMCValueCodec.decode($0, type: "flt ") } == 4_850,
