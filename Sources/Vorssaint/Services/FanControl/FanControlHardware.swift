@@ -15,6 +15,13 @@ enum FanControlHardwareError: Error {
 /// hardware actually exposes, accepts only sane reported bounds, and writes
 /// only a validated cooling level or automatic mode. There is no arbitrary key
 /// or RPM entry point.
+///
+/// On Intel the same writes (F<n>Md = 1 with F<n>Tg, back to F<n>Md = 0) are
+/// offered only on a model in `FanControlPolicy.intelProfiles` whose live
+/// keys, types and limits still match it. Every other Intel Mac is
+/// telemetry-only. The Apple Silicon unlock fallback (`Ftst`, a protective
+/// maximum target) is never used on Intel: if manual mode does not stick the
+/// fans go straight back to the system.
 final class FanControlHardware {
     private struct TelemetryFan {
         let index: Int
@@ -45,10 +52,12 @@ final class FanControlHardware {
     private var activeTargets: [Double] = []
     private var temperatureKeys: TemperatureKeys?
     private let temperaturePlatform = TemperatureSensorSelector.currentPlatform()
+    private let platform: FanControlPlatform
 
-    init?() {
+    init?(platform: FanControlPlatform = .current) {
         guard let client = SMCClient() else { return nil }
         self.client = client
+        self.platform = platform
     }
 
     func readOnlySnapshot() throws -> FanControlSnapshot {
@@ -84,7 +93,7 @@ final class FanControlHardware {
 
     func startCooling(level: Int) throws -> [FanControlFanReading] {
         let fans = try discoverControlledFans()
-        guard try fans.allSatisfy({ try FanControlPolicy.isAutomaticMode(modeValue($0.mode)) }) else {
+        guard try fans.allSatisfy({ try FanControlPolicy.isAutomaticMode(modeValue($0.mode), platform: platform) }) else {
             throw FanControlHardwareError.alreadyControlled
         }
         if let forceTest = forceTestKey(), try byteValue(forceTest) != 0 {
@@ -112,6 +121,13 @@ final class FanControlHardware {
         if directSucceeded {
             Thread.sleep(forTimeInterval: 0.25)
             directSucceeded = fans.allSatisfy { (try? modeValue($0.mode)) == 1 }
+        }
+
+        if !directSucceeded, platform == .intel {
+            // No documented way to coax an Intel SMC into manual mode: release
+            // whatever stuck and leave the fans with the system.
+            _ = restoreAutomatic()
+            throw FanControlHardwareError.operationFailed
         }
 
         if !directSucceeded {
@@ -202,7 +218,7 @@ final class FanControlHardware {
 
     func validateAutomaticControl() throws {
         let fans = try discoverControlledFans()
-        guard try fans.allSatisfy({ try FanControlPolicy.isAutomaticMode(modeValue($0.mode)) }) else {
+        guard try fans.allSatisfy({ try FanControlPolicy.isAutomaticMode(modeValue($0.mode), platform: platform) }) else {
             throw FanControlHardwareError.alreadyControlled
         }
         if let forceTest = forceTestKey() {
@@ -224,7 +240,9 @@ final class FanControlHardware {
             _ = setByte(0, for: forceTest, attempts: 20)
         }
         let automatic = fans.allSatisfy { fan in
-            (try? modeValue(fan.mode)).map(FanControlPolicy.isAutomaticMode) == true
+            (try? modeValue(fan.mode)).map {
+                FanControlPolicy.isAutomaticMode($0, platform: platform)
+            } == true
         }
         let forceTestOff = forceTestKey().map { (try? byteValue($0)) == 0 } ?? true
         if automatic && forceTestOff { activeTargets.removeAll() }
@@ -284,6 +302,7 @@ final class FanControlHardware {
 
     private func discoverControlledFans() throws -> [Fan] {
         if let controlledFans { return controlledFans }
+        if platform == .intel { return try discoverIntelControlledFans() }
         let count = try fanCount()
         var fans: [Fan] = []
         for index in 0..<count {
@@ -308,6 +327,45 @@ final class FanControlHardware {
         return fans
     }
 
+    /// Intel control needs a profiled model and the exact key layout read on
+    /// it. Anything else, including an extra or missing fan, a different
+    /// type or the presence of another protocol's keys, stays telemetry-only.
+    private func discoverIntelControlledFans() throws -> [Fan] {
+        let count = try fanCount()
+        guard let profile = FanControlPolicy.intelProfile(
+                modelIdentifier: TemperatureSensorSelector.modelIdentifier),
+              count == profile.fanCount,
+              client.key(named: "Ftst") == nil,
+              client.key(named: "FS! ") == nil else {
+            throw FanControlHardwareError.unsupported
+        }
+        var fans: [Fan] = []
+        for index in 0..<count {
+            guard let actual = intelFloatKey("F\(index)Ac"),
+                  let minimum = intelFloatKey("F\(index)Mn"),
+                  let maximum = intelFloatKey("F\(index)Mx"),
+                  let target = intelFloatKey("F\(index)Tg"),
+                  let mode = modeKey(for: index),
+                  let minimumRPM = client.readValue(minimum),
+                  let maximumRPM = client.readValue(maximum),
+                  FanControlPolicy.intelBoundsMatch(minimum: minimumRPM, maximum: maximumRPM,
+                                                    profile: profile) else {
+                throw FanControlHardwareError.unsupported
+            }
+            fans.append(Fan(index: index, actual: actual, minimum: minimum,
+                            maximum: maximum, target: target, mode: mode,
+                            minimumRPM: minimumRPM, maximumRPM: maximumRPM))
+        }
+        controlledFans = fans
+        return fans
+    }
+
+    private func intelFloatKey(_ name: String) -> SMCClient.Key? {
+        guard let key = client.key(named: name),
+              key.dataType == "flt ", key.dataSize == 4 else { return nil }
+        return key
+    }
+
     private func discoverTelemetryFans() throws -> [TelemetryFan] {
         if let telemetryFans { return telemetryFans }
         let count = try fanCount()
@@ -322,6 +380,12 @@ final class FanControlHardware {
     }
 
     private func modeKey(for index: Int) -> SMCClient.Key? {
+        if platform == .intel {
+            guard let key = client.key(named: "F\(index)Md"),
+                  key.dataType == "ui8 ", key.dataSize == 1,
+                  client.readBytes(key)?.count == 1 else { return nil }
+            return key
+        }
         for name in ["F\(index)md", "F\(index)Md"] {
             if let key = client.key(named: name), client.readBytes(key) != nil { return key }
         }
@@ -331,6 +395,8 @@ final class FanControlHardware {
     private func forceTestKey() -> SMCClient.Key? {
         if didDiscoverForceTestKey { return cachedForceTestKey }
         didDiscoverForceTestKey = true
+        // Intel control is refused outright where Ftst exists.
+        if platform == .intel { return nil }
         guard let key = client.key(named: "Ftst"), key.dataSize == 1 else { return nil }
         cachedForceTestKey = key
         return key
@@ -338,6 +404,19 @@ final class FanControlHardware {
 
     private func discoverTemperatureKeys() -> TemperatureKeys {
         if let temperatureKeys { return temperatureKeys }
+        if platform == .intel {
+            // Curves follow the per-core sensors the monitor shows, never the
+            // package summaries or the proximity sensor. GPU keys stay apart.
+            let keys = client.keys { name in
+                IntelSMCSensors.isCPUCoreKey(name) || IntelSMCSensors.gpuKeys.contains(name)
+            }
+            let result = TemperatureKeys(
+                cpu: keys.filter { IntelSMCSensors.isCPUCoreKey($0.name) },
+                gpu: keys.filter { IntelSMCSensors.gpuKeys.contains($0.name) }
+            )
+            temperatureKeys = result
+            return result
+        }
         let keys = client.keys { name in
             TemperatureSensorSelector.isCPUTemperatureKey(name, platform: temperaturePlatform)
                 || name.hasPrefix("Tg")
@@ -381,7 +460,7 @@ final class FanControlHardware {
                                         maximumRPM: maximum,
                                         targetRPM: max(0, target),
                                         isManuallyControlled: try !FanControlPolicy.isAutomaticMode(
-                                            modeValue(fan.mode)
+                                            modeValue(fan.mode), platform: platform
                                         ))
         }
     }
