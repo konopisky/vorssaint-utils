@@ -176,8 +176,7 @@ enum TemperatureSensorSelector {
             return appleM5CPUCoreKeys.contains(key)
         case .generic:
             #if arch(x86_64)
-            return key.range(of: "^TC[0-9A-F]C$",
-                             options: .regularExpression) != nil
+            return IntelSMCSensors.isCPUCoreKey(key)
             #else
             return false
             #endif
@@ -192,7 +191,7 @@ enum TemperatureSensorSelector {
         if isCPUCoreKey(key, platform: .generic) {
             return true
         }
-        if ["TCMX", "TCXC", "TC0P"].contains(key) {
+        if IntelSMCSensors.cpuSummaryKeys.contains(key) {
             return true
         }
         #endif
@@ -202,7 +201,7 @@ enum TemperatureSensorSelector {
 
     static func isGPUTemperatureKey(_ key: String) -> Bool {
         #if arch(x86_64)
-        return ["TCGC", "TGDD", "TG0D", "TG1D"].contains(key)
+        return IntelSMCSensors.gpuKeys.contains(key)
         #else
         return key.hasPrefix("Tg")
         #endif
@@ -239,5 +238,21 @@ enum TemperatureSensorSelector {
 
     private static func isPlausibleTemperature(_ value: Double) -> Bool {
         value >= minimumChipTemperature && value < 125
+    }
+}
+
+/// Intel SMC temperature keys, independent of the architecture the code is
+/// compiled for so fan control and its tests can name them on any Mac.
+///
+/// MacBookPro16,1 (i9-9880H, 8 cores) exposes one `TC<n>C` per physical core
+/// (TC1C...TC8C), package summaries (TCMX, TCXC) and a proximity sensor
+/// (TC0P). TCGC is the integrated GPU on the CPU die, TGDD the discrete GPU
+/// die. Only the per-core keys describe CPU cores.
+enum IntelSMCSensors {
+    static let cpuSummaryKeys: Set<String> = ["TCMX", "TCXC", "TC0P"]
+    static let gpuKeys: Set<String> = ["TCGC", "TGDD", "TG0D", "TG1D"]
+
+    static func isCPUCoreKey(_ key: String) -> Bool {
+        key.range(of: "^TC[0-9A-F]C$", options: .regularExpression) != nil
     }
 }

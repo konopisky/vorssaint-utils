@@ -40,6 +40,7 @@ enum FanControlHardwareContract {
         var bytes: [String: [UInt8]] = [:]
         var writes: [Write] = []
         var reads: [String: Int] = [:]
+        var types: [String: (type: String, size: UInt32)] = [:]
         var rejectWrite: ((Write) -> Bool)?
         var readValue: ((String, Int, Double?) -> Double?)?
 
@@ -54,6 +55,7 @@ enum FanControlHardwareContract {
         }
 
         var automatic: Bool { (0..<2).allSatisfy { bytes["F\($0)md"] == [0] } }
+        var intelAutomatic: Bool { (0..<2).allSatisfy { bytes["F\($0)Md"] == [0] } }
     }
 
     final class SMCClient {
@@ -68,6 +70,9 @@ enum FanControlHardwareContract {
         init?() { state = Self.current }
 
         func key(named name: String) -> Key? {
+            if let override = state.types[name] {
+                return Key(name: name, dataSize: override.size, dataType: override.type)
+            }
             if state.bytes[name] != nil { return Key(name: name, dataSize: 1, dataType: "ui8 ") }
             if state.values[name] != nil { return Key(name: name, dataSize: 4, dataType: "flt ") }
             return nil
@@ -97,11 +102,314 @@ enum FanControlHardwareContract {
         }
     }
 
-    private static func fresh() -> (FanControlHardware, State) {
+    private static func fresh(platform: FanControlPlatform = .appleSilicon) -> (FanControlHardware, State) {
         SMCClient.current = State()
         Thread.waits = []
         ProcessInfo.processInfo.systemUptime = 100
-        return (FanControlHardware()!, SMCClient.current)
+        return (FanControlHardware(platform: platform)!, SMCClient.current)
+    }
+
+    /// The key layout read on Ares (MacBookPro16,1), with per-core and
+    /// package temperatures set apart so a wrong pick is visible. Actual
+    /// speeds follow a manual target, as a working fan would.
+    private static func intelFresh(model: String? = "MacBookPro16,1",
+                                   writesAccepted: Bool = true,
+                                   configure: (State) -> Void = { _ in }) -> (FanControlHardware, State) {
+        let state = State()
+        state.modelIdentifier = model
+        for index in 0..<2 {
+            state.bytes["F\(index)md"] = nil
+            state.bytes["F\(index)Md"] = [0]
+        }
+        state.values["F0Ac"] = 2_400
+        state.values["F1Ac"] = 2_200
+        state.values["F0Mn"] = 1_836
+        state.values["F0Mx"] = 5_616
+        state.values["F1Mn"] = 1_700
+        state.values["F1Mx"] = 5_200
+        state.values["F0Tg"] = 2_400
+        state.values["F1Tg"] = 2_200
+        state.types["FNum"] = ("ui8 ", 1)
+        for (core, celsius) in zip(1...8, [61.0, 62, 63, 64, 65, 66, 67, 68]) {
+            state.values["TC\(core)C"] = celsius
+        }
+        state.values["TCMX"] = 95       // package maximum, not a core
+        state.values["TCXC"] = 94
+        state.values["TC0P"] = 90       // proximity
+        state.values["TCGC"] = 58       // integrated GPU
+        state.values["TGDD"] = 71       // discrete GPU die
+        state.values["TG0P"] = 99       // GPU proximity, not a die sensor
+        state.readValue = following(state)
+        configure(state)
+        SMCClient.current = state
+        Thread.waits = []
+        ProcessInfo.processInfo.systemUptime = 100
+        let profiles = FanControlPolicy.intelProfiles.map {
+            IntelFanControlProfile(modelIdentifier: $0.modelIdentifier, fanCount: $0.fanCount,
+                                   minimumRPM: $0.minimumRPM, maximumRPM: $0.maximumRPM,
+                                   writesAccepted: writesAccepted)
+        }
+        return (FanControlHardware(platform: .intel, intelProfiles: profiles)!, state)
+    }
+
+    /// A fan in manual mode spins at least at its target; `then` can still
+    /// replace any answer.
+    private static func following(_ state: State,
+                                  then: @escaping (String, Double?) -> Double? = { $1 })
+        -> (String, Int, Double?) -> Double? {
+        { [unowned state] key, _, value in
+            var answer = value
+            if key.count == 4, key.hasPrefix("F"), key.hasSuffix("Ac"),
+               let index = Int(String(key.dropFirst().prefix(1))),
+               state.bytes["F\(index)Md"] == [1], let target = state.values["F\(index)Tg"] {
+                answer = max(value ?? 0, target)
+            }
+            return then(key, answer)
+        }
+    }
+
+    private static func failure(_ operation: () throws -> Void) -> FanControlHardwareError? {
+        do {
+            try operation()
+            return nil
+        } catch {
+            return error as? FanControlHardwareError
+        }
+    }
+
+    private static func intel(_ suite: TestSuite) {
+        let (hardware, state) = intelFresh()
+        let snapshot = try? hardware.readOnlySnapshot()
+        let temperature = { (source: FanControlTemperatureSource) in
+            snapshot?.temperatures?.first { $0.source == source }?.celsius
+        }
+        suite.expect(snapshot?.fans.map(\.minimumRPM) == [1_836, 1_700]
+                        && snapshot?.fans.map(\.maximumRPM) == [5_616, 5_200]
+                        && snapshot?.fans.map(\.actualRPM) == [2_400, 2_200]
+                        && snapshot?.fans.allSatisfy { !$0.isManuallyControlled } == true
+                        && state.writes.isEmpty,
+                     "Intel: both fans, their limits and automatic mode are read without a single write")
+        suite.expect(temperature(.hottestCPU) == 68 && temperature(.averageCPU) == 64.5
+                        && temperature(.hottestGPU) == 71 && hardware.safetyStopReason() == nil,
+                     "Intel: CPU follows the per-core sensors only, GPU stays on its die sensors")
+
+        let started = try? hardware.startCooling(level: 50)
+        suite.expect(started?.allSatisfy(\.isManuallyControlled) == true
+                        && state.bytes["F0Md"] == [1] && state.bytes["F1Md"] == [1]
+                        && state.values["F0Tg"] == 3_726 && state.values["F1Tg"] == 3_450
+                        && Set(state.writes.map(\.key)).isSubset(of: ["F0Md", "F1Md", "F0Tg", "F1Tg"]),
+                     "Intel: a level sets only the mode and target keys, inside each fan's own limits")
+        suite.expect((try? hardware.updateCooling(level: 0)) != nil
+                        && state.values["F0Tg"] == 2_400 && state.values["F1Tg"] == 2_200,
+                     "Intel: control only adds cooling, never below the system's own target at the start")
+        suite.expect(hardware.restoreAutomatic() && state.intelAutomatic,
+                     "Intel: restoring writes automatic mode back to both fans and verifies it")
+
+        // The shipped profile reads in full but writes nothing until accepted.
+        let (_, gatedState) = intelFresh()
+        let shipped = FanControlHardware(platform: .intel)!
+        suite.expect(FanControlPolicy.intelProfiles.allSatisfy { !$0.writesAccepted }
+                        && (try? shipped.readOnlySnapshot())?.fans.count == 2
+                        && failure { try shipped.validateAutomaticControl() } == .unsupported
+                        && failure { _ = try shipped.startCooling(level: 50) } == .unsupported
+                        && gatedState.writes.isEmpty,
+                     "Intel: until a supervised test accepts the profile, the helper reads but never writes")
+
+        let (stubborn, stubbornState) = intelFresh()
+        stubbornState.rejectWrite = { $0.key == "F1Md" && $0.value == 1 }
+        suite.expect(operationFails { try stubborn.startCooling(level: 50) }
+                        && stubbornState.intelAutomatic
+                        && !stubbornState.writes.contains { $0.key == "Ftst" }
+                        && !stubbornState.writes.contains { $0.key.hasSuffix("Tg") && ($0.value == 5_616 || $0.value == 5_200) }
+                        && !Thread.waits.contains(3),
+                     "Intel: a fan refusing manual mode rolls both back without the Apple Silicon unlock fallback")
+
+        let (rollback, rollbackState) = intelFresh()
+        rollbackState.rejectWrite = { $0.key == "F1Tg" }
+        suite.expect(operationFails { try rollback.startCooling(level: 50) } && rollbackState.intelAutomatic,
+                     "Intel: a failed target write on the second fan returns both fans to the system")
+
+        let (sticky, stickyState) = intelFresh()
+        suite.expect((try? sticky.startCooling(level: 50)) != nil, "Intel: the restore-failure fixture starts")
+        stickyState.rejectWrite = { $0.key == "F0Md" && $0.value == 0 }
+        suite.expect(!sticky.restoreAutomatic() && stickyState.bytes["F1Md"] == [0],
+                     "Intel: an unconfirmed restore reports failure so the helper keeps retrying")
+        stickyState.rejectWrite = nil
+        suite.expect(sticky.restoreAutomatic() && stickyState.intelAutomatic,
+                     "Intel: the retried restore completes once the SMC accepts it")
+
+        // Firmware reclaim: nothing may force the fan back into manual mode.
+        let (reclaimed, reclaimedState) = intelFresh()
+        suite.expect((try? reclaimed.startCooling(level: 50)) != nil, "Intel: the reclaim fixture starts")
+        reclaimedState.bytes["F1Md"] = [0]
+        reclaimedState.writes.removeAll()
+        suite.expect(!reclaimed.coolingIsIntact()
+                        && failure { try reclaimed.holdCooling(level: 50) } == .unsafeControlState
+                        && reclaimedState.writes.isEmpty,
+                     "Intel: a fan the firmware took back is never reasserted by the watchdog's hold")
+        suite.expect(operationFails { try reclaimed.updateCooling(level: 80) }
+                        && reclaimedState.intelAutomatic
+                        && reclaimedState.writes.allSatisfy { $0.key.hasSuffix("Md") && $0.value == 0 },
+                     "Intel: a user's change after a reclaim only hands both fans back to the system")
+
+        // Actual speed: a spin-up grace, then a slow or silent fan ends control.
+        let (slow, slowState) = intelFresh { state in
+            state.readValue = following(state) { key, value in key == "F1Ac" ? 1_000 : value }
+        }
+        suite.expect((try? slow.startCooling(level: 50)) != nil && slow.coolingIsIntact(),
+                     "Intel: a fan still spinning up keeps control during the grace period")
+        ProcessInfo.processInfo.systemUptime += FanControlPolicy.intelSpinUpGrace + 1
+        slowState.writes.removeAll()
+        suite.expect(!slow.coolingIsIntact()
+                        && failure { try slow.holdCooling(level: 50) } == .unsafeControlState
+                        && slowState.writes.isEmpty,
+                     "Intel: a fan that never reaches its target counts as lost control without another write")
+        let (silent, silentState) = intelFresh()
+        suite.expect((try? silent.startCooling(level: 50)) != nil, "Intel: the unreadable-speed fixture starts")
+        silentState.readValue = following(silentState) { key, value in key == "F0Ac" ? nil : value }
+        suite.expect(!silent.coolingIsIntact(),
+                     "Intel: an unreadable actual speed counts as lost control at once")
+        let (fast, _) = intelFresh { state in
+            state.readValue = following(state) { key, value in key.hasSuffix("Ac") ? 5_600 : value }
+        }
+        _ = try? fast.startCooling(level: 50)
+        ProcessInfo.processInfo.systemUptime += FanControlPolicy.intelSpinUpGrace + 1
+        suite.expect(fast.coolingIsIntact(), "Intel: a fan faster than its target is still cooling")
+
+        // Temperature safety, independent of the configured mode.
+        let hotCPU = intelFresh { $0.values["TC8C"] = 92 }.0
+        suite.expect(hotCPU.safetyStopReason() == .thermalPressure,
+                     "Intel: a core above the ceiling requires the system's control")
+        let hotGPU = intelFresh { $0.values["TGDD"] = 91 }.0
+        suite.expect(hotGPU.safetyStopReason() == .thermalPressure,
+                     "Intel: a GPU die above the ceiling requires the system's control")
+        let noGPU = intelFresh { state in
+            state.readValue = following(state) { key, value in IntelSMCSensors.gpuKeys.contains(key) ? nil : value }
+        }.0
+        suite.expect(noGPU.safetyStopReason() == .temperatureUnavailable,
+                     "Intel: no readable GPU die requires the system's control")
+        let noCores = intelFresh { state in
+            state.readValue = following(state) { key, value in IntelSMCSensors.isCPUCoreKey(key) ? nil : value }
+        }.0
+        suite.expect(noCores.safetyStopReason() == .temperatureUnavailable,
+                     "Intel: no readable CPU core requires the system's control")
+        let package = intelFresh { $0.values["TCMX"] = 99; $0.values["TC0P"] = 99 }.0
+        suite.expect(package.safetyStopReason() == nil,
+                     "Intel: package and proximity summaries do not stand in for core temperatures")
+        suite.expect(fresh().0.safetyStopReason() == nil,
+                     "Apple Silicon keeps its existing policy with no Intel temperature stop")
+
+        let (foreign, foreignState) = intelFresh { $0.bytes["F0Md"] = [3] }
+        suite.expect(failure { try foreign.validateAutomaticControl() } == .alreadyControlled
+                        && (try? foreign.readOnlySnapshot())?.fans.first?.isManuallyControlled == true
+                        && foreignState.writes.isEmpty,
+                     "Intel: an undocumented mode value is never taken for system control")
+        suite.expect(!FanControlPolicy.isAutomaticMode(3, platform: .intel)
+                        && FanControlPolicy.isAutomaticMode(3, platform: .appleSilicon)
+                        && FanControlPolicy.isAutomaticMode(0, platform: .intel),
+                     "only Apple Silicon treats mode 3 as automatic")
+
+        let unsupported: [(String, (State) -> Void, String?)] = [
+            ("another Intel model", { _ in }, "MacBookPro15,1"),
+            ("an unknown model", { _ in }, nil),
+            ("an Apple Silicon unlock key", { $0.bytes["Ftst"] = [0] }, "MacBookPro16,1"),
+            ("the legacy force key", { $0.values["FS! "] = 0 }, "MacBookPro16,1"),
+            ("a third fan", { $0.values["FNum"] = 3 }, "MacBookPro16,1"),
+            ("a fan count of another type", { $0.types["FNum"] = ("flt ", 4) }, "MacBookPro16,1"),
+            ("a wider mode key", { $0.types["F1Md"] = ("ui16", 2) }, "MacBookPro16,1"),
+            ("a fixed-point target", { $0.types["F0Tg"] = ("fpe2", 2) }, "MacBookPro16,1"),
+            ("a maximum outside the profile", { $0.values["F0Mx"] = 9_000 }, "MacBookPro16,1"),
+            ("a zero minimum", { $0.values["F1Mn"] = 0 }, "MacBookPro16,1"),
+            ("a missing mode key", { $0.bytes["F1Md"] = nil }, "MacBookPro16,1"),
+        ]
+        for (label, configure, model) in unsupported {
+            let (refused, refusedState) = intelFresh(model: model, configure: configure)
+            suite.expect(failure { try refused.validateAutomaticControl() } == .unsupported
+                            && failure { _ = try refused.startCooling(level: 50) } == .unsupported
+                            && refusedState.writes.isEmpty,
+                         "Intel: \(label) keeps the Mac telemetry-only without any SMC write")
+        }
+        let (telemetry, telemetryState) = intelFresh(model: "MacBookPro15,1")
+        suite.expect((try? telemetry.telemetrySnapshot())?.fans.map(\.actualRPM) == [2_400, 2_200]
+                        && telemetryState.writes.isEmpty,
+                     "Intel: an unsupported model still reports both fan speeds")
+
+        intelWatchdog(suite)
+    }
+
+    /// The production helper controller over the production Intel write policy.
+    private static func intelController(_ hardware: FanControlHardware) -> FanControlRecoveryContract.Controller {
+        let controller = FanControlRecoveryContract.Controller()
+        controller.hardware = WatchdogHardware(hardware)
+        controller.isCooling = false
+        controller.owner = nil
+        controller.coolingLevel = nil
+        controller.activeConfiguration = nil
+        controller.timer = nil
+        controller.ownership.marker = false
+        controller.ownership.isHeld = false
+        return controller
+    }
+
+    private static func intelWatchdog(_ suite: TestSuite) {
+        let session = UUID()
+        let curve = FanControlConfiguration.curve([
+            .init(sensor: .hottestCPU, points: [FanControlCurvePoint(temperature: 40, coolingLevel: 0),
+                                                FanControlCurvePoint(temperature: 90, coolingLevel: 100)]),
+        ])
+        for configuration in [FanControlConfiguration.manual(level: 50), curve] {
+            let mode = configuration.mode.rawValue
+
+            let (hot, hotState) = intelFresh { $0.values["TC3C"] = 93 }
+            let hotController = intelController(hot)
+            let refused = hotController.applyConfiguration(session: session, configuration: configuration, duration: nil)
+            suite.expect(!refused.succeeded && !hotController.isCooling && !hotController.ownership.marker
+                            && hotState.writes.isEmpty,
+                         "Intel \(mode): a Mac already above the ceiling is refused before any write")
+
+            let (blind, blindState) = intelFresh { state in
+                state.readValue = following(state) { key, value in key == "TGDD" || key == "TCGC" ? nil : value }
+            }
+            let blindController = intelController(blind)
+            _ = blindController.applyConfiguration(session: session, configuration: configuration, duration: nil)
+            suite.expect(!blindController.isCooling && blindState.writes.isEmpty,
+                         "Intel \(mode): a missing GPU sensor is refused before any write")
+
+            let (outage, outageState) = intelFresh()
+            let outageController = intelController(outage)
+            let started = outageController.applyConfiguration(session: session, configuration: configuration, duration: nil)
+            suite.expect(started.succeeded && outageController.isCooling && outageState.bytes["F0Md"] == [1],
+                         "Intel \(mode): a cool Mac with every sensor starts control")
+            outageState.readValue = following(outageState) { key, value in key == "TGDD" || key == "TCGC" ? nil : value }
+            outageState.writes.removeAll()
+            outageController.watchdogTick()
+            suite.expect(!outageController.isCooling && outageController.lastStopReason == .temperatureUnavailable
+                            && outageState.intelAutomatic
+                            && outageState.writes.allSatisfy { $0.key.hasSuffix("Md") && $0.value == 0 },
+                         "Intel \(mode): losing the GPU sensor mid-session returns both fans on the first tick")
+
+            let (heating, heatingState) = intelFresh()
+            let heatingController = intelController(heating)
+            _ = heatingController.applyConfiguration(session: session, configuration: configuration, duration: nil)
+            heatingState.values["TC5C"] = 90
+            heatingState.writes.removeAll()
+            heatingController.watchdogTick()
+            suite.expect(!heatingController.isCooling && heatingController.lastStopReason == .thermalPressure
+                            && heatingState.intelAutomatic
+                            && heatingState.writes.allSatisfy { $0.key.hasSuffix("Md") && $0.value == 0 },
+                         "Intel \(mode): a core reaching the ceiling returns both fans to the system")
+
+            let (taken, takenState) = intelFresh()
+            let takenController = intelController(taken)
+            _ = takenController.applyConfiguration(session: session, configuration: configuration, duration: nil)
+            takenState.bytes["F0Md"] = [0]
+            takenState.writes.removeAll()
+            for _ in 0..<FanControlPolicy.verificationFailureLimit { takenController.watchdogTick() }
+            suite.expect(!takenController.isCooling && takenState.intelAutomatic
+                            && !takenState.writes.isEmpty
+                            && takenState.writes.allSatisfy { $0.key.hasSuffix("Md") && $0.value == 0 },
+                         "Intel \(mode): after a firmware reclaim the watchdog only writes automatic mode back")
+        }
     }
 
     private static func operationFails(_ operation: () throws -> [FanControlFanReading]) -> Bool {
@@ -133,6 +441,19 @@ enum FanControlHardwareContract {
         override func coolingIsIntact() -> Bool { hardware.coolingIsIntact() }
         override func holdCooling(level: Int) throws { try hardware.holdCooling(level: level) }
         override func restoreAutomatic() -> Bool { hardware.restoreAutomatic() }
+        override func safetyStopReason() -> FanControlStopReason? { hardware.safetyStopReason() }
+        override func validateAutomaticControl() throws { try hardware.validateAutomaticControl() }
+        override func startCooling(level: Int) throws -> [FanControlFanReading] {
+            try hardware.startCooling(level: level)
+        }
+        override func updateCooling(level: Int) throws -> [FanControlFanReading] {
+            try hardware.updateCooling(level: level)
+        }
+        override func snapshot(isCooling: Bool, endsAt: Date?, stopReason: FanControlStopReason?,
+                               coolingLevel: Int?, configuration: FanControlConfiguration?) throws -> FanControlSnapshot {
+            try hardware.snapshot(isCooling: isCooling, endsAt: endsAt, stopReason: stopReason,
+                                  coolingLevel: coolingLevel, configuration: configuration)
+        }
     }
 
     private static func sensorLossDuringReclaim(_ suite: TestSuite) {
@@ -165,6 +486,7 @@ enum FanControlHardwareContract {
     }
 
     static func run(_ suite: TestSuite) {
+        intel(suite)
         sensorLossDuringReclaim(suite)
         let (healthy, healthyState) = fresh()
         let started = try? healthy.startCooling(level: 50)

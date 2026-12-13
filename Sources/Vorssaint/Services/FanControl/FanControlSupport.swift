@@ -163,6 +163,43 @@ struct FanControlResponse: Codable, Equatable, Sendable {
     }
 }
 
+/// Which SMC fan protocol the helper speaks. Apple Silicon and Intel share
+/// key names but not their meaning, so every Intel write is limited to
+/// the models in `FanControlPolicy.intelProfiles`.
+enum FanControlPlatform: Equatable, Sendable {
+    case appleSilicon
+    case intel
+
+    static let current: FanControlPlatform = {
+        #if arch(x86_64)
+        // An Intel build translated by Rosetta still runs on Apple Silicon.
+        var arm64: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("hw.optional.arm64", &arm64, &size, nil, 0) == 0, arm64 == 1 {
+            return .appleSilicon
+        }
+        return .intel
+        #else
+        return .appleSilicon
+        #endif
+    }()
+}
+
+/// An Intel Mac whose SMC fan layout has been read on the machine itself.
+/// Control is offered only when the live keys still match this profile.
+struct IntelFanControlProfile: Equatable, Sendable {
+    let modelIdentifier: String
+    let fanCount: Int
+    /// Reported F<n>Mn must fall in this range for every fan.
+    let minimumRPM: ClosedRange<Double>
+    /// Reported F<n>Mx must fall in this range for every fan.
+    let maximumRPM: ClosedRange<Double>
+    /// Whether a supervised hardware test has confirmed what F<n>Md and
+    /// F<n>Tg writes do and that writing Md = 0 hands the fans back. Until
+    /// then the helper reads this model in full but refuses every write.
+    let writesAccepted: Bool
+}
+
 enum FanControlPolicy {
     /// Retained only for the legacy XPC entry point used by older app builds.
     static let coolingDuration: TimeInterval = 15 * 60
@@ -184,6 +221,76 @@ enum FanControlPolicy {
 
     static func isAutomaticMode(_ mode: UInt8) -> Bool {
         mode == 0 || mode == 3
+    }
+
+    /// Intel T2 SMCs document only 0 (automatic) and 1 (forced). Any other
+    /// value is an unknown state, never mistaken for the system's control.
+    static func isAutomaticMode(_ mode: UInt8, platform: FanControlPlatform) -> Bool {
+        switch platform {
+        case .appleSilicon: return isAutomaticMode(mode)
+        case .intel: return mode == 0
+        }
+    }
+
+    /// MacBookPro16,1 (16-inch 2019, i9-9880H, T2), read on the machine:
+    /// FNum 2 (ui8); F0/F1 Ac, Mn, Mx, Tg are `flt `; F0Md/F1Md are `ui8 `
+    /// and read 0 under system control; minimums 1836/1700 and maximums
+    /// 5616/5200 RPM; no `Ftst` and no legacy `FS! ` key.
+    static let intelProfiles: [IntelFanControlProfile] = [
+        IntelFanControlProfile(modelIdentifier: "MacBookPro16,1", fanCount: 2,
+                               minimumRPM: 1_000...2_500, maximumRPM: 4_500...6_500,
+                               writesAccepted: false),
+    ]
+
+    static func intelProfile(modelIdentifier: String?) -> IntelFanControlProfile? {
+        guard let modelIdentifier else { return nil }
+        return intelProfiles.first { $0.modelIdentifier == modelIdentifier }
+    }
+
+    /// i9-9880H Tjunction is 100 °C; stop 10 °C short of it. The same
+    /// ceiling applies to the GPU dies (Radeon Pro 5500M, integrated UHD 630).
+    static let intelCPUTemperatureLimit = 90.0
+    static let intelGPUTemperatureLimit = 90.0
+    /// Time a fan gets to reach a new target before a slower actual speed
+    /// counts as lost control.
+    static let intelSpinUpGrace: TimeInterval = 20
+
+    /// Intel control runs only while both CPU cores and a GPU die report
+    /// valid temperatures below the ceilings, in manual and curve mode alike.
+    static func intelSafetyStop(_ readings: [FanControlTemperatureReading]) -> FanControlStopReason? {
+        let values = Dictionary(readings.map { ($0.source, $0.celsius) },
+                                uniquingKeysWith: { _, newest in newest })
+        guard let cpu = values[.hottestCPU], validTemperature(cpu),
+              let gpu = values[.hottestGPU], validTemperature(gpu) else {
+            return .temperatureUnavailable
+        }
+        if cpu >= intelCPUTemperatureLimit || gpu >= intelGPUTemperatureLimit {
+            return .thermalPressure
+        }
+        return nil
+    }
+
+    /// Below the target the fan should have reached, beyond the spin-up
+    /// grace. A faster fan is never a fault: it is still cooling more.
+    static func intelActualSpeedHolds(actual: Double?, target: Double,
+                                      sinceTargetSet: TimeInterval) -> Bool {
+        guard let actual, validReading(actual) else { return false }
+        if sinceTargetSet < intelSpinUpGrace { return true }
+        return actual >= target - max(300, target * 0.1)
+    }
+
+    /// Intel control only ever adds cooling: a fan's target never drops
+    /// below the one the system itself had set when the session started.
+    static func intelCoolingTarget(levelTarget: Double, systemTarget: Double,
+                                   maximum: Double) -> Double {
+        min(maximum, max(levelTarget, systemTarget))
+    }
+
+    static func intelBoundsMatch(minimum: Double, maximum: Double,
+                                 profile: IntelFanControlProfile) -> Bool {
+        validBounds(minimum: minimum, maximum: maximum)
+            && profile.minimumRPM.contains(minimum)
+            && profile.maximumRPM.contains(maximum)
     }
 
     static func fanCount(from value: Double) -> Int? {
