@@ -194,6 +194,10 @@ struct IntelFanControlProfile: Equatable, Sendable {
     let minimumRPM: ClosedRange<Double>
     /// Reported F<n>Mx must fall in this range for every fan.
     let maximumRPM: ClosedRange<Double>
+    /// Whether a supervised hardware test has confirmed what F<n>Md and
+    /// F<n>Tg writes do and that writing Md = 0 hands the fans back. Until
+    /// then the helper reads this model in full but refuses every write.
+    let writesAccepted: Bool
 }
 
 enum FanControlPolicy {
@@ -234,12 +238,52 @@ enum FanControlPolicy {
     /// 5616/5200 RPM; no `Ftst` and no legacy `FS! ` key.
     static let intelProfiles: [IntelFanControlProfile] = [
         IntelFanControlProfile(modelIdentifier: "MacBookPro16,1", fanCount: 2,
-                               minimumRPM: 1_000...2_500, maximumRPM: 4_500...6_500),
+                               minimumRPM: 1_000...2_500, maximumRPM: 4_500...6_500,
+                               writesAccepted: false),
     ]
 
     static func intelProfile(modelIdentifier: String?) -> IntelFanControlProfile? {
         guard let modelIdentifier else { return nil }
         return intelProfiles.first { $0.modelIdentifier == modelIdentifier }
+    }
+
+    /// i9-9880H Tjunction is 100 °C; stop 10 °C short of it. The same
+    /// ceiling applies to the GPU dies (Radeon Pro 5500M, integrated UHD 630).
+    static let intelCPUTemperatureLimit = 90.0
+    static let intelGPUTemperatureLimit = 90.0
+    /// Time a fan gets to reach a new target before a slower actual speed
+    /// counts as lost control.
+    static let intelSpinUpGrace: TimeInterval = 20
+
+    /// Intel control runs only while both CPU cores and a GPU die report
+    /// valid temperatures below the ceilings, in manual and curve mode alike.
+    static func intelSafetyStop(_ readings: [FanControlTemperatureReading]) -> FanControlStopReason? {
+        let values = Dictionary(readings.map { ($0.source, $0.celsius) },
+                                uniquingKeysWith: { _, newest in newest })
+        guard let cpu = values[.hottestCPU], validTemperature(cpu),
+              let gpu = values[.hottestGPU], validTemperature(gpu) else {
+            return .temperatureUnavailable
+        }
+        if cpu >= intelCPUTemperatureLimit || gpu >= intelGPUTemperatureLimit {
+            return .thermalPressure
+        }
+        return nil
+    }
+
+    /// Below the target the fan should have reached, beyond the spin-up
+    /// grace. A faster fan is never a fault: it is still cooling more.
+    static func intelActualSpeedHolds(actual: Double?, target: Double,
+                                      sinceTargetSet: TimeInterval) -> Bool {
+        guard let actual, validReading(actual) else { return false }
+        if sinceTargetSet < intelSpinUpGrace { return true }
+        return actual >= target - max(300, target * 0.1)
+    }
+
+    /// Intel control only ever adds cooling: a fan's target never drops
+    /// below the one the system itself had set when the session started.
+    static func intelCoolingTarget(levelTarget: Double, systemTarget: Double,
+                                   maximum: Double) -> Double {
+        min(maximum, max(levelTarget, systemTarget))
     }
 
     static func intelBoundsMatch(minimum: Double, maximum: Double,

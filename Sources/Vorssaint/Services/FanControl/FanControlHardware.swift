@@ -53,11 +53,19 @@ final class FanControlHardware {
     private var temperatureKeys: TemperatureKeys?
     private let temperaturePlatform = TemperatureSensorSelector.currentPlatform()
     private let platform: FanControlPlatform
+    private let intelProfiles: [IntelFanControlProfile]
+    private var intelProfile: IntelFanControlProfile?
+    /// The targets the system had set when the session started; Intel
+    /// control never asks for less.
+    private var intelSystemTargets: [Double] = []
+    private var targetsSetAt: TimeInterval = 0
 
-    init?(platform: FanControlPlatform = .current) {
+    init?(platform: FanControlPlatform = .current,
+          intelProfiles: [IntelFanControlProfile] = FanControlPolicy.intelProfiles) {
         guard let client = SMCClient() else { return nil }
         self.client = client
         self.platform = platform
+        self.intelProfiles = intelProfiles
     }
 
     func readOnlySnapshot() throws -> FanControlSnapshot {
@@ -93,23 +101,25 @@ final class FanControlHardware {
 
     func startCooling(level: Int) throws -> [FanControlFanReading] {
         let fans = try discoverControlledFans()
+        try requireIntelWrites()
         guard try fans.allSatisfy({ try FanControlPolicy.isAutomaticMode(modeValue($0.mode), platform: platform) }) else {
             throw FanControlHardwareError.alreadyControlled
         }
         if let forceTest = forceTestKey(), try byteValue(forceTest) != 0 {
             throw FanControlHardwareError.alreadyControlled
         }
-
-        let targets = try fans.map { fan -> Double in
-            guard let target = FanControlPolicy.coolingTargetRPM(
-                    minimum: fan.minimumRPM,
-                    maximum: fan.maximumRPM,
-                    level: level
-                  ) else {
-                throw FanControlHardwareError.operationFailed
+        if platform == .intel {
+            // Read under system control, before the first write.
+            intelSystemTargets = try fans.map { fan in
+                guard let target = client.readValue(fan.target),
+                      FanControlPolicy.validReading(target) else {
+                    throw FanControlHardwareError.operationFailed
+                }
+                return target
             }
-            return target
         }
+
+        let targets = try coolingTargets(for: fans, level: level)
 
         // Keep the target write adjacent to manual mode. The thermal controller
         // can reclaim automatic mode between a separate verification and target.
@@ -170,6 +180,7 @@ final class FanControlHardware {
                 throw FanControlHardwareError.operationFailed
             }
             activeTargets = targets
+            targetsSetAt = ProcessInfo.processInfo.systemUptime
             return try readings(for: fans)
         } catch {
             _ = restoreAutomatic()
@@ -183,10 +194,12 @@ final class FanControlHardware {
         guard let fans = try? discoverControlledFans() else {
             throw FanControlHardwareError.unsafeControlState
         }
-        let targets = fans.compactMap { fan in
-            FanControlPolicy.coolingTargetRPM(minimum: fan.minimumRPM,
-                                              maximum: fan.maximumRPM, level: level)
+        // On Intel a fan the firmware took back, or one that does not reach
+        // its target, is released with the rest: never forced manual again.
+        if platform == .intel, !intelControlIntact(fans) {
+            throw FanControlHardwareError.unsafeControlState
         }
+        let targets = (try? coolingTargets(for: fans, level: level)) ?? []
         guard targets.count == fans.count,
               zip(fans, targets).allSatisfy({ fan, target in
                   setTargetRPM(target, for: fan, attempts: 10)
@@ -197,6 +210,7 @@ final class FanControlHardware {
             }
             throw FanControlHardwareError.operationFailed
         }
+        if targets != activeTargets { targetsSetAt = ProcessInfo.processInfo.systemUptime }
         activeTargets = targets
     }
 
@@ -218,6 +232,7 @@ final class FanControlHardware {
 
     func validateAutomaticControl() throws {
         let fans = try discoverControlledFans()
+        try requireIntelWrites()
         guard try fans.allSatisfy({ try FanControlPolicy.isAutomaticMode(modeValue($0.mode), platform: platform) }) else {
             throw FanControlHardwareError.alreadyControlled
         }
@@ -268,7 +283,52 @@ final class FanControlHardware {
 
     func coolingIsIntact() -> Bool {
         guard let fans = try? discoverControlledFans() else { return false }
+        if platform == .intel { return intelControlIntact(fans) }
         return verifyCooling(fans, targets: activeTargets)
+    }
+
+    /// Why Intel control must end now, checked before the first write and on
+    /// every watchdog tick in manual and curve mode. Apple Silicon keeps its
+    /// existing policy and never stops here.
+    func safetyStopReason() -> FanControlStopReason? {
+        guard platform == .intel else { return nil }
+        return FanControlPolicy.intelSafetyStop(readTemperatures().readings)
+    }
+
+    private func requireIntelWrites() throws {
+        guard platform == .intel else { return }
+        guard intelProfile?.writesAccepted == true else {
+            throw FanControlHardwareError.unsupported
+        }
+    }
+
+    private func coolingTargets(for fans: [Fan], level: Int) throws -> [Double] {
+        try fans.enumerated().map { offset, fan -> Double in
+            guard let target = FanControlPolicy.coolingTargetRPM(
+                    minimum: fan.minimumRPM,
+                    maximum: fan.maximumRPM,
+                    level: level
+                  ) else {
+                throw FanControlHardwareError.operationFailed
+            }
+            guard platform == .intel else { return target }
+            guard offset < intelSystemTargets.count else {
+                throw FanControlHardwareError.operationFailed
+            }
+            return FanControlPolicy.intelCoolingTarget(levelTarget: target,
+                                                       systemTarget: intelSystemTargets[offset],
+                                                       maximum: fan.maximumRPM)
+        }
+    }
+
+    /// Manual mode, the verified target and an actual speed that keeps up.
+    private func intelControlIntact(_ fans: [Fan]) -> Bool {
+        guard verifyCooling(fans, targets: activeTargets) else { return false }
+        let elapsed = ProcessInfo.processInfo.systemUptime - targetsSetAt
+        return zip(fans, activeTargets).allSatisfy { fan, target in
+            FanControlPolicy.intelActualSpeedHolds(actual: client.readValue(fan.actual),
+                                                   target: target, sinceTargetSet: elapsed)
+        }
     }
 
     func readTemperatures() -> FanControlTemperatureSample {
@@ -332,8 +392,10 @@ final class FanControlHardware {
     /// type or the presence of another protocol's keys, stays telemetry-only.
     private func discoverIntelControlledFans() throws -> [Fan] {
         let count = try fanCount()
-        guard let profile = FanControlPolicy.intelProfile(
-                modelIdentifier: TemperatureSensorSelector.modelIdentifier),
+        let model = TemperatureSensorSelector.modelIdentifier
+        guard let profile = intelProfiles.first(where: { $0.modelIdentifier == model }),
+              let fanCountKey = client.key(named: "FNum"),
+              fanCountKey.dataType == "ui8 ", fanCountKey.dataSize == 1,
               count == profile.fanCount,
               client.key(named: "Ftst") == nil,
               client.key(named: "FS! ") == nil else {
@@ -356,6 +418,7 @@ final class FanControlHardware {
                             maximum: maximum, target: target, mode: mode,
                             minimumRPM: minimumRPM, maximumRPM: maximumRPM))
         }
+        intelProfile = profile
         controlledFans = fans
         return fans
     }

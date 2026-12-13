@@ -22,25 +22,34 @@ enum FanControlIdentifiers {
 
     /// The requirement each side of the XPC connection places on the other.
     ///
-    /// A release signed by the Vorssaint team keeps the Apple-anchored team
-    /// requirement. Any other signature (the Developer build, or a release
-    /// signed locally with a stable self-signed identity) requires the peer to
-    /// carry the very leaf certificate this process is signed with. App and
-    /// helper are signed together, so they match; nothing else does without
-    /// that identity's private key. Without a leaf certificate (ad-hoc) the
-    /// requirement names an impossible hash and every connection is refused.
-    static func peerRequirement(identifier: String, signer: Signer? = currentSigner) -> String {
-        #if !VORSSAINT_DEVELOPMENT
-        if signer?.teamID == teamID {
-            return "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\" and identifier \"\(identifier)\""
-        }
+    /// The policy is fixed at compile time. A Developer ID build (the official
+    /// release) uses only the Apple-anchored Vorssaint team requirement,
+    /// exactly as before. The Developer build and any build signed with a
+    /// local identity (build.sh passes VORSSAINT_LOCAL_SIGNING when no
+    /// Developer ID is installed) require the peer to carry the very leaf
+    /// certificate this process is signed with. App and helper are signed
+    /// together, so they match; another certificate or an ad-hoc signature
+    /// does not. Without a leaf (ad-hoc) the hash is impossible and every
+    /// connection is refused.
+    static func peerRequirement(identifier: String) -> String {
+        #if VORSSAINT_DEVELOPMENT || VORSSAINT_LOCAL_SIGNING
+        return localRequirement(identifier: identifier, leafSHA1: currentSigner?.leafSHA1)
+        #else
+        return officialRequirement(identifier: identifier)
         #endif
-        let hash = signer?.leafSHA1 ?? String(repeating: "0", count: 40)
+    }
+
+    static func officialRequirement(identifier: String) -> String {
+        "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\" and identifier \"\(identifier)\""
+    }
+
+    static func localRequirement(identifier: String, leafSHA1: String?) -> String {
+        let valid = leafSHA1.map { $0.count == 40 && $0.allSatisfy(\.isHexDigit) } == true
+        let hash = valid ? leafSHA1! : String(repeating: "0", count: 40)
         return "identifier \"\(identifier)\" and certificate leaf = H\"\(hash)\""
     }
 
     struct Signer: Equatable {
-        let teamID: String?
         let leafSHA1: String?
     }
 
@@ -63,16 +72,14 @@ enum FanControlIdentifiers {
             return nil
         }
 
-        let teamID = info[kSecCodeInfoTeamIdentifier as String] as? String
         guard let certificates = info[kSecCodeInfoCertificates as String] as? [SecCertificate],
               let leaf = certificates.first else {
-            return Signer(teamID: teamID, leafSHA1: nil)
+            return Signer(leafSHA1: nil)
         }
 
         let data = SecCertificateCopyData(leaf) as Data
         let digest = Insecure.SHA1.hash(data: data)
-        return Signer(teamID: teamID,
-                      leafSHA1: digest.map { String(format: "%02x", $0) }.joined())
+        return Signer(leafSHA1: digest.map { String(format: "%02x", $0) }.joined())
     }()
 }
 

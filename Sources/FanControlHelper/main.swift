@@ -264,6 +264,12 @@ private final class FanControlController {
             ownership.release()
             return .failure(.unsupportedHardware)
         }
+        // A Mac already too hot, or missing a sensor its safety depends on,
+        // stays with the system: nothing has been written yet.
+        if control.safetyStopReason() != nil {
+            ownership.release()
+            return .failure(.controlFailed, retryableApply: true)
+        }
         guard ownership.createMarker() else {
             ownership.release()
             return .failure(.controlFailed, retryableApply: true)
@@ -309,6 +315,10 @@ private final class FanControlController {
     private func updateActiveConfiguration(_ configuration: FanControlConfiguration,
                                            duration: TimeInterval?) -> FanControlResponse {
         if hardware == nil { hardware = FanControlHardware() }
+        if let reason = hardware?.safetyStopReason() {
+            _ = performRestore(reason: reason)
+            return .failure(.controlFailed, snapshot: currentSnapshot(), localStopReason: reason)
+        }
         guard let hardware,
               let level = requestedLevel(for: configuration, hardware: hardware) else {
             return .failure(.controlFailed, snapshot: currentSnapshot())
@@ -435,6 +445,12 @@ private final class FanControlController {
         }
         guard isCooling else {
             stopWatchdogIfIdle()
+            return
+        }
+        // Intel temperature ceilings and required sensors hold in every mode,
+        // not only while a curve reads them.
+        if let reason = hardware?.safetyStopReason() {
+            _ = performRestore(reason: reason)
             return
         }
         var level = coolingLevel
@@ -637,7 +653,11 @@ private func runSelfTest() -> Bool {
           FanControlPolicy.validConfiguration(.curve([FanControlConfiguration.defaultCurve])),
           let encoded = SMCValueCodec.encode(4_800, type: "flt ", size: 4),
           SMCValueCodec.decode(encoded, type: "flt ") == 4_800 else { return false }
-    print("fan-control-helper: ok")
+    #if VORSSAINT_DEVELOPMENT || VORSSAINT_LOCAL_SIGNING
+    print("fan-control-helper: ok (XPC policy: local leaf pin)")
+    #else
+    print("fan-control-helper: ok (XPC policy: official team)")
+    #endif
     return true
 }
 
