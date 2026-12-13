@@ -37,7 +37,8 @@ enum MenuBarBatteryWarningTests {
         // must not be reached by this battery-only fixture.
         static func symbolAttachment(named: String, stacked: Bool, enlarged: Bool = false) -> NSAttributedString { preconditionFailure() }
         static func usageBarBlockAttachment(label: String, fraction: Double?, style: MenuBarBlockStyle,
-                                            pressure: MemoryPressure?) -> NSAttributedString { preconditionFailure() }
+                                            pressure: MemoryPressure?,
+                                            level: MenuBarUsageBarSupport.Level?) -> NSAttributedString { preconditionFailure() }
         static func networkBlockAttachment(down: String, up: String, style: MenuBarBlockStyle) -> NSAttributedString { preconditionFailure() }
         static func diskActivityBlockAttachment(read: String, write: String, style: MenuBarBlockStyle) -> NSAttributedString { preconditionFailure() }
     }

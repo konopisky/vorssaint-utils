@@ -498,6 +498,7 @@ if (( TEST )); then
         Sources/Vorssaint/Core/BatteryTimeStrings.swift
         Sources/Vorssaint/Core/CPUCoreStrings.swift
         Sources/Vorssaint/Core/PowerRailStrings.swift
+        Sources/Vorssaint/Core/MemoryPressureStrings.swift
         Sources/Vorssaint/Core/MonitorLayoutStrings.swift
         Sources/Vorssaint/Core/KeepAwakeStrings.swift
         Sources/Vorssaint/Core/BluetoothSleepStrings.swift

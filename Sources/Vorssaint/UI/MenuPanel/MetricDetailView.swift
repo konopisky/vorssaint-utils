@@ -656,7 +656,8 @@ struct MetricDetailView: View {
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
                 if row.showsPressure, case .memory = kind {
-                    PressureIndicator(pressure: monitor.snapshot.memoryPressure)
+                    PressureIndicator(pressure: monitor.snapshot.memoryPressure,
+                                      fraction: monitor.snapshot.memoryPressureFraction)
                 } else {
                     Text(row.value)
                         .font(.system(size: 11, weight: .medium))
