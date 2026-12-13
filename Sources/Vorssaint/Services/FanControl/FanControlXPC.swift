@@ -2,10 +2,8 @@
 // Copyright (C) 2026 Vorssaint
 
 import Foundation
-#if VORSSAINT_DEVELOPMENT
 import Security
 import CryptoKit
-#endif
 
 enum FanControlIdentifiers {
     static let teamID = "3D485NHW29"
@@ -19,30 +17,34 @@ enum FanControlIdentifiers {
     static let helperID = "\(appBundleID).fan-control"
     static let plistName = "\(helperID).plist"
 
-    static var appCodeRequirement: String {
-        #if VORSSAINT_DEVELOPMENT
-        guard let hash = self.currentLeafCertificateSHA1() else {
-            return "identifier \"\(appBundleID)\" and certificate leaf = H\"0000000000000000000000000000000000000000\""
+    static var appCodeRequirement: String { peerRequirement(identifier: appBundleID) }
+    static var helperCodeRequirement: String { peerRequirement(identifier: helperID) }
+
+    /// The requirement each side of the XPC connection places on the other.
+    ///
+    /// A release signed by the Vorssaint team keeps the Apple-anchored team
+    /// requirement. Any other signature (the Developer build, or a release
+    /// signed locally with a stable self-signed identity) requires the peer to
+    /// carry the very leaf certificate this process is signed with. App and
+    /// helper are signed together, so they match; nothing else does without
+    /// that identity's private key. Without a leaf certificate (ad-hoc) the
+    /// requirement names an impossible hash and every connection is refused.
+    static func peerRequirement(identifier: String, signer: Signer? = currentSigner) -> String {
+        #if !VORSSAINT_DEVELOPMENT
+        if signer?.teamID == teamID {
+            return "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\" and identifier \"\(identifier)\""
         }
-        return "identifier \"\(appBundleID)\" and certificate leaf = H\"\(hash)\""
-        #else
-        return "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\" and identifier \"\(appBundleID)\""
         #endif
+        let hash = signer?.leafSHA1 ?? String(repeating: "0", count: 40)
+        return "identifier \"\(identifier)\" and certificate leaf = H\"\(hash)\""
     }
 
-    static var helperCodeRequirement: String {
-        #if VORSSAINT_DEVELOPMENT
-        guard let hash = self.currentLeafCertificateSHA1() else {
-            return "identifier \"\(helperID)\" and certificate leaf = H\"0000000000000000000000000000000000000000\""
-        }
-        return "identifier \"\(helperID)\" and certificate leaf = H\"\(hash)\""
-        #else
-        return "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\" and identifier \"\(helperID)\""
-        #endif
+    struct Signer: Equatable {
+        let teamID: String?
+        let leafSHA1: String?
     }
 
-    #if VORSSAINT_DEVELOPMENT
-    private static func currentLeafCertificateSHA1() -> String? {
+    static let currentSigner: Signer? = {
         var dynamicCode: SecCode?
         guard SecCodeCopySelf([], &dynamicCode) == errSecSuccess,
               let selfCode = dynamicCode else {
@@ -61,16 +63,17 @@ enum FanControlIdentifiers {
             return nil
         }
 
+        let teamID = info[kSecCodeInfoTeamIdentifier as String] as? String
         guard let certificates = info[kSecCodeInfoCertificates as String] as? [SecCertificate],
               let leaf = certificates.first else {
-            return nil
+            return Signer(teamID: teamID, leafSHA1: nil)
         }
 
         let data = SecCertificateCopyData(leaf) as Data
         let digest = Insecure.SHA1.hash(data: data)
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
-    #endif
+        return Signer(teamID: teamID,
+                      leafSHA1: digest.map { String(format: "%02x", $0) }.joined())
+    }()
 }
 
 @objc protocol FanControlXPCProtocol {

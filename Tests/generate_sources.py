@@ -795,6 +795,10 @@ def main():
                         "    private func statusResponse()", "    private func currentSnapshot()"])
           + "}\n}\n")
     fan_hardware = "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift"
+    write("FanControlIdentifiersContract.swift",
+          "import CryptoKit\nimport Foundation\nimport Security\nextension FanControlIdentifiersContract {\n"
+          + declaration("Sources/Vorssaint/Services/FanControl/FanControlXPC.swift", "enum FanControlIdentifiers {")
+          + "}\n")
     write("FanControlHardwareContract.swift", "import Foundation\nextension FanControlHardwareContract {\n"
           + declaration(fan_hardware, "enum FanControlHardwareError:")
           + declaration(fan_hardware, "final class FanControlHardware {")
