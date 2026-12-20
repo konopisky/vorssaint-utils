@@ -13,7 +13,10 @@ enum FanControlResumeContract {
     }
     enum ProcessInfo {
         static let processInfo = Thermal()
-        final class Thermal { var thermalState = Foundation.ProcessInfo.ThermalState.nominal }
+        final class Thermal {
+            var thermalState = Foundation.ProcessInfo.ThermalState.nominal
+            var systemUptime: TimeInterval { Foundation.ProcessInfo.processInfo.systemUptime }
+        }
     }
     enum AppFeature {
         case fanControl
@@ -170,10 +173,12 @@ enum FanControlResumeContract {
         var recoveryPollInterval = 2
         var checkingUnregister = false
         var registrationAttemptedVersion: String?
-        var unansweredTicks = 0
-        static let unansweredTickLimit = 15
-        var systemControlConfirmed = true
-        func confirmSystemControl(_ completion: @escaping (Bool) -> Void) { completion(systemControlConfirmed) }
+        var requestStartedAt: TimeInterval = 0
+        static let readTimeout: TimeInterval = 15
+        var helperIsSilent = false
+        /// The absence check answers later, so tests can act in between.
+        var heldAbsenceCheck: ((Bool) -> Void)?
+        func confirmHelperIsAbsent(_ completion: @escaping (Bool) -> Void) { heldAbsenceCheck = completion }
         var requestGeneration = 0
         var requestInFlight: FanControlRequest?
         var panelIsVisible = false
@@ -831,7 +836,7 @@ enum FanControlResumeContract {
             reset(stored: nil)
             checkIdleSwap(suite, outcome: outcome)
         }
-        for silence in [Silence.idle, .marked, .recovery, .attempted, .lateReply, .registerFailed] {
+        for silence in Silence.allCases {
             reset(stored: nil)
             checkSilentHelper(suite, silence)
         }
@@ -928,7 +933,8 @@ enum FanControlResumeContract {
                 mode: mode, coolingLevel: .constant(defaults.values[DefaultsKey.fanControlCoolingLevel] as? Int ?? 100),
                 curves: .constant([FanControlConfiguration.defaultCurve]),
                 resume: .constant(defaults.bool(forKey: DefaultsKey.fanControlResume)),
-                temperatureUnit: .celsius, authorize: {}, applyConfiguration: apply ?? service.applyConfiguration,
+                temperatureUnit: .celsius, authorize: {}, canRepairHelper: service.canRepairHelper,
+                repairHelper: service.repairHelper, applyConfiguration: apply ?? service.applyConfiguration,
                 stopCooling: stop ?? service.returnToSystem, boost: boost
             )
             let host: NSHostingView<FanControlCardContent>
@@ -1574,46 +1580,98 @@ enum FanControlResumeContract {
                      "the recorded version and access state reflect the actual registration outcome (\(outcome))")
     }
 
-    private enum Silence { case idle, marked, recovery, attempted, lateReply, registerFailed }
+    private enum Silence: CaseIterable {
+        case repaired, notAbsent, takenOver, registerFailed, disabled, lateReply, recovering, cooling
+    }
 
-    /// A helper that macOS refuses to launch: status gets no reply and no error.
+    /// A helper that macOS does not launch: reads get no reply and no error.
     private static func checkSilentHelper(_ suite: TestSuite, _ silence: Silence) {
         let helper = idleHelper()
         let client = Service.shared
         let registration = Service.appService
         let key = DefaultsKey.fanControlHelperVersion
+        let recovery = DefaultsKey.fanControlRecoveryNeeded
+        let session = UUID(), other = UUID()
         UserDefaults.standard.removeObject(forKey: key)
-        connect(client, to: helper, session: UUID())
-        client.proxy.holdNextStatus = true
-        client.systemControlConfirmed = silence != .marked
-        registration.registerFails = silence == .registerFailed
-        if silence == .attempted { client.registrationAttemptedVersion = Service.helperVersion }
-        client.panelDidAppear()
-        for _ in 1..<Service.unansweredTickLimit { client.poll() }
-        suite.expect(registration.unregisterAttempts == 0 && client.requestInFlight == .read && client.error == nil,
-                     "a slow helper keeps its registration until the limit (\(silence))")
-        if silence == .lateReply {
-            client.proxy.heldStatus?()
-            client.proxy.heldStatus = nil
+        connect(client, to: helper, session: session)
+        if silence == .cooling {
+            client.panelDidAppear()
+            client.applyConfiguration(.manual(level: 100))
+            suite.expect(client.snapshot.isCooling && client.hadActiveControl, "control is active before the heartbeat")
+            // A heartbeat whose reply never arrives.
+            _ = client.beginRequest()
+        } else {
+            if silence == .recovering { client.observeFailedHandoff(nil) }
+            client.proxy.holdNextStatus = true
+            if silence == .recovering { client.requestStatus() } else { client.panelDidAppear() }
         }
-        if silence == .recovery { UserDefaults.standard.set(true, forKey: DefaultsKey.fanControlRecoveryNeeded) }
         client.poll()
+        suite.expect(client.requestInFlight == .read && !client.helperIsSilent && !client.canRepairHelper,
+                     "a slow reply is waited for before the limit (\(silence))")
+        let late = client.proxy.heldStatus
+        client.proxy.heldStatus = nil
+        if silence == .lateReply {
+            late?()
+            client.requestStartedAt -= Service.readTimeout
+            client.poll()
+            suite.expect(client.error == nil && !client.helperIsSilent && registration.unregisterAttempts == 0,
+                         "a slow first launch that answers in time is a working helper")
+            return
+        }
+        client.requestStartedAt -= Service.readTimeout
+        client.poll()
+        suite.expect(client.requestInFlight == nil && client.helperIsSilent && client.error == .helperUnavailable
+                        && registration.unregisterAttempts == 0 && client.heldAbsenceCheck == nil,
+                     "silence ends the wait and never touches the registration by itself (\(silence))")
+        late?()
+        suite.expect(client.error == .helperUnavailable && client.helperIsSilent,
+                     "a reply after the limit is ignored (\(silence))")
+        if silence == .recovering || silence == .cooling {
+            client.repairHelper()
+            suite.expect(client.awaitingSystemControl && UserDefaults.standard.bool(forKey: recovery)
+                            && !client.canRepairHelper && client.heldAbsenceCheck == nil
+                            && registration.unregisterAttempts == 0,
+                         "silence while fans may be held keeps the recovery and offers no repair (\(silence))")
+            let reads = client.proxy.statusReads
+            connect(client, to: helper, session: session)
+            for _ in 0..<client.recoveryPollInterval { client.poll() }
+            suite.expect(client.proxy.statusReads > reads, "recovery asks again after a silent read (\(silence))")
+            return
+        }
+        suite.expect(client.canRepairHelper, "a silent helper with idle fans can be repaired (\(silence))")
+        client.repairHelper()
+        client.repairHelper()
+        let check = client.heldAbsenceCheck
+        client.heldAbsenceCheck = nil
+        suite.expect(check != nil && client.isWorking && registration.unregisterAttempts == 0,
+                     "repair first checks that no helper can be holding the fans (\(silence))")
+        registration.registerFails = silence == .registerFailed
+        if silence == .disabled {
+            Environment.available = false
+            client.syncWithPreferences()
+        }
+        if silence == .takenOver {
+            // The helper starts after all and another client takes the fans: the check sees its process.
+            _ = helper.applyConfiguration(session: other, configuration: .manual(level: 45), duration: nil)
+        }
+        let absent = silence == .repaired || silence == .registerFailed
+        connect(client, to: helper, session: session)
+        check?(absent)
         deliverRegistrationCallbacks()
-        let replaces = silence == .idle || silence == .registerFailed
-        suite.expect(registration.unregisterAttempts == (replaces ? 1 : 0)
-                        && registration.registerAttempts == (replaces ? 1 : 0)
-                        && helper.hardware?.restores == 0 && helper.hardware?.updates.isEmpty == true && !client.isWorking,
-                     "only a silent helper with the fans verifiably automatic is registered again (\(silence))")
-        switch silence {
-        case .idle:
-            suite.expect(client.proxy.statusReads == 2 && client.error == nil
+        if silence != .disabled {
+            suite.expect(registration.unregisterAttempts == (absent ? 1 : 0)
+                            && registration.registerAttempts == (absent ? 1 : 0) && !client.isWorking
+                            && helper.hardware?.restores == 0
+                            && helper.owner == (silence == .takenOver ? other : nil),
+                         "only a verified absent helper is registered again, once (\(silence))")
+        } else {
+            suite.expect(registration.registerAttempts == 0 && client.proxy.preparationCount == 1,
+                         "turning the feature off during the check goes through the reserved removal")
+        }
+        if silence == .repaired {
+            suite.expect(client.error == nil && !client.helperIsSilent && !client.canRepairHelper
                             && UserDefaults.standard.string(forKey: key) == Service.helperVersion,
-                         "the renewed helper answers and its version is recorded")
-        case .lateReply:
-            suite.expect(client.error == nil, "a reply before the limit counts as a working helper")
-        default:
-            suite.expect(client.error == .helperUnavailable && client.requestInFlight == nil,
-                         "a helper that stays silent is reported instead of waited for (\(silence))")
+                         "the repaired helper answers and its version is recorded")
         }
     }
 

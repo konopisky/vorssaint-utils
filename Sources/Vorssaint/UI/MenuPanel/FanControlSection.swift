@@ -38,6 +38,8 @@ struct FanControlSection: View {
                                   resume: $resume,
                                   temperatureUnit: displayTemperatureUnit,
                                   authorize: service.authorize,
+                                  canRepairHelper: service.canRepairHelper,
+                                  repairHelper: service.repairHelper,
                                   applyConfiguration: service.applyConfiguration,
                                   stopCooling: service.returnToSystem,
                                   boost: FanControlPlatform.current == .intel
@@ -94,6 +96,8 @@ struct FanControlCardContent: View {
     @Binding var resume: Bool
     let temperatureUnit: TemperatureUnit
     let authorize: () -> Void
+    let canRepairHelper: Bool
+    let repairHelper: () -> Void
     let applyConfiguration: (FanControlConfiguration) -> Void
     let stopCooling: () -> Void
     /// Set where the only control is a timed full-speed session (Intel):
@@ -300,6 +304,12 @@ struct FanControlCardContent: View {
     private var action: some View {
         if error == .noFans || error == .unsupportedHardware || error == .alreadyControlled {
             EmptyView()
+        } else if canRepairHelper {
+            Button(strings.repairHelper, action: repairHelper)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(isWorking)
+                .frame(maxWidth: .infinity)
         } else if accessState == .notRegistered, !snapshot.fans.isEmpty {
             Button(strings.allowControl, action: authorize)
                 .buttonStyle(.borderedProminent)
@@ -386,7 +396,7 @@ struct FanControlCardContent: View {
         switch error {
         case .alreadyControlled: return strings.alreadyControlled
         case .unsupportedHardware: return strings.unsupported
-        case .helperUnavailable: return strings.helperUnavailable
+        case .helperUnavailable: return canRepairHelper ? strings.helperSilent : strings.helperUnavailable
         case .controlFailed where !systemControlUnconfirmed: return strings.failed
         case .authorizationRequired: return strings.approvalCaption
         case .controlFailed, .noFans, .none: break

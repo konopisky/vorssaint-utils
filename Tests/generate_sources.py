@@ -748,7 +748,7 @@ def main():
                         "    static func recoverIfNeeded(", "    func syncWithPreferences(",
                         "    func refresh()", "    func panelDidAppear()", "    func panelDidDisappear()",
                         "    private func replaceRegistrationIfNeeded(",
-                        "    private func statusWentUnanswered()",
+                        "    private func abandonSilentRead()", "    var canRepairHelper:", "    func repairHelper()",
                         "    private func replaceReservedRegistration(",
                         "    func returnToSystem(", "    func forgetResume(", "    private func dismissStop(",
                         "    func resumePreferenceDidChange(",
