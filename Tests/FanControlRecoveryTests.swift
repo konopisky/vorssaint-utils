@@ -28,6 +28,9 @@ enum FanControlRecoveryContract {
         var snapshotError: FanControlHardwareError?
         var temperatures = [FanControlTemperatureReading(source: .hottestSoC, celsius: 60)]
         var gpuPoweredDown = false
+        var platform = FanControlPlatform.appleSilicon
+
+        func fullSpeedConfirmed() -> Bool { false }
 
         func validateAutomaticControl() throws {
             if isManual { throw FanControlHardwareError.alreadyControlled }

@@ -38,8 +38,12 @@ struct FanControlSection: View {
                                   resume: $resume,
                                   temperatureUnit: displayTemperatureUnit,
                                   authorize: service.authorize,
+                                  canRepairHelper: service.canRepairHelper,
+                                  repairHelper: service.repairHelper,
                                   applyConfiguration: service.applyConfiguration,
-                                  stopCooling: service.returnToSystem)
+                                  stopCooling: service.returnToSystem,
+                                  boost: FanControlPlatform.current == .intel
+                                      ? FeatureStrings.fanBoost(l10n.language) : nil)
                 .panelCard()
                 .onAppear { service.panelDidAppear() }
                 .onDisappear { service.panelDidDisappear() }
@@ -92,8 +96,13 @@ struct FanControlCardContent: View {
     @Binding var resume: Bool
     let temperatureUnit: TemperatureUnit
     let authorize: () -> Void
+    let canRepairHelper: Bool
+    let repairHelper: () -> Void
     let applyConfiguration: (FanControlConfiguration) -> Void
     let stopCooling: () -> Void
+    /// Set where the only control is a timed full-speed session (Intel):
+    /// one button replaces the modes, the curve editor and resume.
+    var boost: FanBoostFeatureStrings? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -117,7 +126,7 @@ struct FanControlCardContent: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if canConfigure {
+            if canConfigure, boost == nil {
                 modePicker
                 switch mode {
                 case .system:
@@ -141,7 +150,7 @@ struct FanControlCardContent: View {
 
             action
 
-            if canConfigure, mode != .system {
+            if canConfigure, boost == nil, mode != .system {
                 Toggle(strings.resumeAfterRestart, isOn: $resume)
                     .font(.system(size: 10.5, weight: .medium))
                     .toggleStyle(.switch)
@@ -149,7 +158,7 @@ struct FanControlCardContent: View {
             }
 
             if controlsCanAppear {
-                Text(strings.safetyCaption)
+                Text(boost?.caption ?? strings.safetyCaption)
                     .font(.system(size: 9.5))
                     .foregroundStyle(Color.secondary.opacity(0.84))
                     .fixedSize(horizontal: false, vertical: true)
@@ -239,7 +248,7 @@ struct FanControlCardContent: View {
                         .padding(.vertical, 1)
                         .background(Capsule().fill(Color.accentColor))
                 }
-                Text(statusText)
+                statusLine
                     .font(.system(size: 10).monospacedDigit())
                     .foregroundStyle(cooling ? Color.cyan : Color.secondary)
                     .accessibilityIdentifier("fanControl.status")
@@ -295,6 +304,12 @@ struct FanControlCardContent: View {
     private var action: some View {
         if error == .noFans || error == .unsupportedHardware || error == .alreadyControlled {
             EmptyView()
+        } else if canRepairHelper {
+            Button(strings.repairHelper, action: repairHelper)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(isWorking)
+                .frame(maxWidth: .infinity)
         } else if accessState == .notRegistered, !snapshot.fans.isEmpty {
             Button(strings.allowControl, action: authorize)
                 .buttonStyle(.borderedProminent)
@@ -305,6 +320,18 @@ struct FanControlCardContent: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .frame(maxWidth: .infinity)
+        } else if accessState == .enabled, controlsCanAppear, let boost {
+            Button(snapshot.isCooling ? strings.returnToSystem : boost.start) {
+                if snapshot.isCooling {
+                    stopCooling()
+                } else {
+                    applyConfiguration(.manual(level: FanControlPolicy.maximumCoolingLevel))
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(isWorking || systemControlUnconfirmed)
+            .frame(maxWidth: .infinity)
         } else if accessState == .enabled, controlsCanAppear {
             switch mode {
             case .system:
@@ -336,6 +363,12 @@ struct FanControlCardContent: View {
         }
     }
 
+    private var statusLine: Text {
+        guard let boost, snapshot.isCooling, !systemControlUnconfirmed else { return Text(statusText) }
+        guard let endsAt = snapshot.endsAt else { return Text(boost.running) }
+        return Text("\(boost.running) · \(Text(endsAt, style: .timer))")
+    }
+
     private var statusText: String {
         if systemControlUnconfirmed { return strings.controlUnconfirmed }
         guard snapshot.isCooling else { return strings.systemControl }
@@ -363,7 +396,7 @@ struct FanControlCardContent: View {
         switch error {
         case .alreadyControlled: return strings.alreadyControlled
         case .unsupportedHardware: return strings.unsupported
-        case .helperUnavailable: return strings.helperUnavailable
+        case .helperUnavailable: return canRepairHelper ? strings.helperSilent : strings.helperUnavailable
         case .controlFailed where !systemControlUnconfirmed: return strings.failed
         case .authorizationRequired: return strings.approvalCaption
         case .controlFailed, .noFans, .none: break
@@ -372,6 +405,10 @@ struct FanControlCardContent: View {
         if accessState == .requiresApproval { return strings.approvalCaption }
         if systemControlUnconfirmed { return strings.awaitingSystemControl }
         guard !snapshot.isCooling else { return nil }
+        if boost != nil, interruption == nil || interruption == .stopped(nil) {
+            // Running out its time is how a full-speed session normally ends.
+            return interruption == nil ? nil : strings.safetyStopped
+        }
         switch interruption {
         case .dismissed: return nil
         case .applyFailed: return strings.applyFailed

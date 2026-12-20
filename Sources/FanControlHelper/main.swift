@@ -9,7 +9,7 @@ private let log = Logger(subsystem: FanControlIdentifiers.helperID, category: "F
 
 private final class FanControlOwnership {
     private let lockPath = "/var/run/vorssaint-fan-control.lock"
-    private let markerPath = "/var/run/vorssaint-fan-control.active"
+    private let markerPath = FanControlIdentifiers.sessionMarkerPath
     private var lockFile: Int32 = -1
 
     var isHeld: Bool { lockFile >= 0 }
@@ -251,6 +251,11 @@ private final class FanControlController {
             ownership.release()
             return .failure(.unsupportedHardware)
         }
+        guard FanControlPolicy.accepts(configuration, platform: control.platform) else {
+            ownership.release()
+            return .failure(.unsupportedHardware)
+        }
+        let duration = FanControlPolicy.sessionDuration(requested: duration, platform: control.platform)
 
         do {
             try control.validateAutomaticControl()
@@ -310,8 +315,18 @@ private final class FanControlController {
                                            duration: TimeInterval?) -> FanControlResponse {
         if hardware == nil { hardware = FanControlHardware() }
         guard let hardware,
+              FanControlPolicy.accepts(configuration, platform: hardware.platform),
               let level = requestedLevel(for: configuration, hardware: hardware) else {
             return .failure(.controlFailed, snapshot: currentSnapshot())
+        }
+        if hardware.platform == .intel {
+            // Asking again never extends a full-speed session. It only gets the
+            // check the watchdog would do now, the original deadline included.
+            lastHeartbeatUptime = ProcessInfo.processInfo.systemUptime
+            watchdogTick()
+            return isCooling
+                ? .success(currentSnapshot(), supportsOwnedRestore: true)
+                : .failure(.controlFailed, snapshot: currentSnapshot(), localStopReason: lastStopReason)
         }
         do {
             _ = try hardware.updateCooling(level: level)
@@ -498,13 +513,21 @@ private final class FanControlController {
         } else {
             deadlineNow = Date()
         }
+        // Heat alone does not end an Intel session: the fans are at their
+        // maximum because the Mac is hot. A critical state still does until
+        // the actual speeds prove that the fans got there.
+        var thermalState = ProcessInfo.processInfo.thermalState
+        if let hardware, hardware.platform == .intel,
+           thermalState != .critical || hardware.fullSpeedConfirmed() {
+            thermalState = .nominal
+        }
         return FanControlPolicy.restoreReason(
             now: deadlineNow,
             endsAt: endsAt,
             heartbeatAge: max(0, nowUptime - lastHeartbeatUptime),
             verificationFailures: verificationFailures,
             temperatureFailures: temperatureFailures,
-            thermalState: ProcessInfo.processInfo.thermalState
+            thermalState: thermalState
         )
     }
 
@@ -637,7 +660,11 @@ private func runSelfTest() -> Bool {
           FanControlPolicy.validConfiguration(.curve([FanControlConfiguration.defaultCurve])),
           let encoded = SMCValueCodec.encode(4_800, type: "flt ", size: 4),
           SMCValueCodec.decode(encoded, type: "flt ") == 4_800 else { return false }
-    print("fan-control-helper: ok")
+    #if VORSSAINT_DEVELOPMENT || VORSSAINT_LOCAL_SIGNING
+    print("fan-control-helper: ok (XPC policy: local leaf pin)")
+    #else
+    print("fan-control-helper: ok (XPC policy: official team)")
+    #endif
     return true
 }
 

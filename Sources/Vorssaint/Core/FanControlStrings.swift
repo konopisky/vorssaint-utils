@@ -51,6 +51,9 @@ struct FanControlFeatureStrings {
     let hottestGPU: String
     let gpuIdle: String
     let helperUnavailable: String
+    /// Shown with `repairHelper` when the helper gives no answer at all.
+    let helperSilent: String
+    let repairHelper: String
     let resumeAfterRestart: String
 }
 
@@ -125,6 +128,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "Hottest GPU",
         gpuIdle: "GPU idle",
         helperUnavailable: "The protected fan controller is unavailable. Allow Vorssaint in Login Items, then try again.",
+        helperSilent: "The fan controller does not respond. You can register it again. macOS may ask you to approve it.",
+        repairHelper: "Repair fan controller",
         resumeAfterRestart: "Resume after restart or sleep"
     )
 
@@ -176,6 +181,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "GPU mais quente",
         gpuIdle: "GPU em repouso",
         helperUnavailable: "O controlador protegido das ventoinhas não está disponível. Permita o Vorssaint nos Itens de Início e tente novamente.",
+        helperSilent: "O controlador das ventoinhas não responde. Você pode registrá-lo novamente. O macOS pode pedir sua aprovação.",
+        repairHelper: "Reparar controlador",
         resumeAfterRestart: "Retomar depois de reiniciar ou repousar"
     )
 
@@ -227,6 +234,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "En sıcak GPU",
         gpuIdle: "GPU boşta",
         helperUnavailable: "Korumalı fan denetleyicisi kullanılamıyor. Giriş Öğeleri’nde Vorssaint’e izin verip yeniden deneyin.",
+        helperSilent: "Fan denetleyicisi yanıt vermiyor. Yeniden kaydedebilirsiniz. macOS onayınızı isteyebilir.",
+        repairHelper: "Fan denetleyicisini onar",
         resumeAfterRestart: "Yeniden başlatma veya uykudan sonra sürdür"
     )
 
@@ -278,6 +287,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "Самая горячая GPU",
         gpuIdle: "GPU в режиме ожидания",
         helperUnavailable: "Защищённый контроллер вентиляторов недоступен. Разрешите Vorssaint в Объектах входа и повторите попытку.",
+        helperSilent: "Контроллер вентиляторов не отвечает. Его можно зарегистрировать заново. macOS может запросить разрешение.",
+        repairHelper: "Исправить контроллер",
         resumeAfterRestart: "Возобновлять после перезагрузки или сна"
     )
 
@@ -329,6 +340,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "GPU más caliente",
         gpuIdle: "GPU en reposo",
         helperUnavailable: "El controlador protegido de los ventiladores no está disponible. Permite Vorssaint en Ítems de inicio e inténtalo de nuevo.",
+        helperSilent: "El controlador de los ventiladores no responde. Puedes registrarlo de nuevo. Es posible que macOS te pida aprobarlo.",
+        repairHelper: "Reparar controlador",
         resumeAfterRestart: "Reanudar tras reiniciar o salir del reposo"
     )
 
@@ -380,6 +393,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "Najteplejší GPU",
         gpuIdle: "GPU v pokoji",
         helperUnavailable: "Chránený ovládač ventilátorov nie je dostupný. Povoľte Vorssaint v časti Položky a rozšírenia spúšťané pri prihlásení a skúste to znova.",
+        helperSilent: "Ovládač ventilátorov neodpovedá. Môžete ho znova zaregistrovať. macOS môže požiadať o povolenie.",
+        repairHelper: "Opraviť ovládač",
         resumeAfterRestart: "Pokračovať po reštarte alebo spánku"
     )
 
@@ -431,6 +446,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "Heißeste GPU",
         gpuIdle: "GPU im Leerlauf",
         helperUnavailable: "Die geschützte Lüftersteuerung ist nicht verfügbar. Erlaube Vorssaint unter Anmeldeobjekte und versuche es erneut.",
+        helperSilent: "Die Lüftersteuerung antwortet nicht. Du kannst sie erneut registrieren. macOS fragt eventuell nach einer Erlaubnis.",
+        repairHelper: "Lüftersteuerung reparieren",
         resumeAfterRestart: "Nach Neustart oder Ruhezustand fortsetzen"
     )
 
@@ -482,6 +499,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "GPU le plus chaud",
         gpuIdle: "GPU au repos",
         helperUnavailable: "Le contrôleur protégé des ventilateurs est indisponible. Autorisez Vorssaint dans Ouverture, puis réessayez.",
+        helperSilent: "Le contrôleur des ventilateurs ne répond pas. Vous pouvez l’enregistrer à nouveau. macOS peut demander votre autorisation.",
+        repairHelper: "Réparer le contrôleur",
         resumeAfterRestart: "Reprendre après un redémarrage ou la veille"
     )
 
@@ -533,6 +552,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "GPU più calda",
         gpuIdle: "GPU a riposo",
         helperUnavailable: "Il controller protetto delle ventole non è disponibile. Consenti Vorssaint negli elementi di login e riprova.",
+        helperSilent: "Il controller delle ventole non risponde. Puoi registrarlo di nuovo. macOS potrebbe chiederti di approvarlo.",
+        repairHelper: "Ripara controller",
         resumeAfterRestart: "Riprendi dopo il riavvio o lo stop"
     )
 
@@ -584,6 +605,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "最高GPU",
         gpuIdle: "GPU はアイドル状態",
         helperUnavailable: "保護されたファンコントローラを利用できません。ログイン項目でVorssaintを許可してから、もう一度お試しください。",
+        helperSilent: "ファンコントローラが応答しません。もう一度登録できます。macOSから許可を求められることがあります。",
+        repairHelper: "ファンコントローラを修復",
         resumeAfterRestart: "再起動やスリープのあとに再開"
     )
 
@@ -635,6 +658,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "가장 뜨거운 GPU",
         gpuIdle: "GPU 유휴 상태",
         helperUnavailable: "보호된 팬 컨트롤러를 사용할 수 없습니다. 로그인 항목에서 Vorssaint를 허용한 다음 다시 시도하세요.",
+        helperSilent: "팬 컨트롤러가 응답하지 않습니다. 다시 등록할 수 있습니다. macOS에서 승인을 요청할 수 있습니다.",
+        repairHelper: "팬 컨트롤러 복구",
         resumeAfterRestart: "재시작 또는 잠자기 후 다시 적용"
     )
 
@@ -686,6 +711,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "GPU最高温度",
         gpuIdle: "GPU 空闲",
         helperUnavailable: "受保护的风扇控制器不可用。请在登录项中允许 Vorssaint，然后重试。",
+        helperSilent: "风扇控制器没有响应。您可以重新注册它。macOS 可能会请求您批准。",
+        repairHelper: "修复风扇控制器",
         resumeAfterRestart: "重新启动或睡眠后恢复"
     )
 
@@ -737,6 +764,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "GPU最高溫度",
         gpuIdle: "GPU 閒置",
         helperUnavailable: "受保護的風扇控制器無法使用。請在登入項目中允許 Vorssaint，然後再試一次。",
+        helperSilent: "風扇控制器沒有回應。您可以重新註冊它。macOS 可能會要求您核准。",
+        repairHelper: "修復風扇控制器",
         resumeAfterRestart: "重新開機或睡眠後恢復"
     )
 
@@ -788,6 +817,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "GPU最高溫度",
         gpuIdle: "GPU 閒置",
         helperUnavailable: "受保護的風扇控制器無法使用。請在登入項目允許 Vorssaint，然後再試一次。",
+        helperSilent: "風扇控制器沒有回應。你可以重新註冊它。macOS 可能會要求你批准。",
+        repairHelper: "修復風扇控制器",
         resumeAfterRestart: "重新啟動或睡眠後恢復"
     )
     static let uk = FanControlFeatureStrings(
@@ -838,6 +869,8 @@ extension FanControlFeatureStrings {
         hottestGPU: "Найгарячіший GPU",
         gpuIdle: "GPU у стані спокою",
         helperUnavailable: "Захищений контролер вентиляторів недоступний. Дозвольте Vorssaint у розділі «Автозапуск» і спробуйте знову.",
+        helperSilent: "Контролер вентиляторів не відповідає. Його можна зареєструвати знову. macOS може попросити дозвіл.",
+        repairHelper: "Відновити контролер",
         resumeAfterRestart: "Відновлювати після перезавантаження або сну"
     )
 }

@@ -13,7 +13,10 @@ enum FanControlResumeContract {
     }
     enum ProcessInfo {
         static let processInfo = Thermal()
-        final class Thermal { var thermalState = Foundation.ProcessInfo.ThermalState.nominal }
+        final class Thermal {
+            var thermalState = Foundation.ProcessInfo.ThermalState.nominal
+            var systemUptime: TimeInterval { Foundation.ProcessInfo.processInfo.systemUptime }
+        }
     }
     enum AppFeature {
         case fanControl
@@ -155,6 +158,7 @@ enum FanControlResumeContract {
         static let appService = Registration()
         static var shared = Service()
         static var helperVersion = "bundled"
+        static var platform = FanControlPlatform.appleSilicon
         static let log = Logger(subsystem: "com.vorssaint.tests", category: "FanControlResume")
         var accessState = AccessState.enabled
         var snapshot = FanControlSnapshot.empty
@@ -169,6 +173,13 @@ enum FanControlResumeContract {
         var recoveryPollInterval = 2
         var checkingUnregister = false
         var registrationAttemptedVersion: String?
+        var requestStartedAt: TimeInterval = 0
+        static let readTimeout: TimeInterval = 15
+        static var allowsUnreservedRepair = true
+        var helperIsSilent = false
+        /// The absence check answers later, so tests can act in between.
+        var heldAbsenceCheck: ((Bool) -> Void)?
+        func confirmHelperIsAbsent(_ completion: @escaping (Bool) -> Void) { heldAbsenceCheck = completion }
         var requestGeneration = 0
         var requestInFlight: FanControlRequest?
         var panelIsVisible = false
@@ -213,6 +224,8 @@ enum FanControlResumeContract {
         func reset(resume: Bool = true, stored: FanControlConfiguration? = manual,
                    recovery: Bool = false) {
             Environment.available = true
+            Service.platform = .appleSilicon
+            Service.allowsUnreservedRepair = true
             Service.appService.unregisterCalls = 0
             Service.appService.registerCalls = 0
             Service.appService.unregisterAttempts = 0
@@ -236,6 +249,27 @@ enum FanControlResumeContract {
             ProcessInfo.processInfo.thermalState = .nominal
         }
         var storedResume: String? { defaults.string(forKey: DefaultsKey.fanControlResumeConfiguration) }
+
+        // Preferences an older build or a migrated Apple Silicon Mac can leave behind.
+        for platform in [FanControlPlatform.appleSilicon, .intel] {
+            let resumes = platform == .appleSilicon
+            reset(stored: .manual(level: 100))
+            Service.platform = platform
+            Service.recoverIfNeeded()
+            suite.expect(service.applied.isEmpty == !resumes && service.interruption == nil,
+                         "a stored full-speed session resumes at launch only on Apple Silicon")
+            reset(stored: .manual(level: 100))
+            Service.platform = platform
+            service.workspaceIsSleeping = true
+            service.workspaceDidWake()
+            service.retryResume()
+            suite.expect(service.applied.isEmpty == !resumes && service.scheduledResumes.isEmpty,
+                         "a stored full-speed session resumes after sleep only on Apple Silicon")
+            reset(stored: nil)
+            Service.platform = platform
+            service.rememberForResume(.manual(level: 100))
+            suite.expect((storedResume != nil) == resumes, "Intel never stores a session to resume")
+        }
 
         reset(resume: false, recovery: true)
         Service.recoverIfNeeded()
@@ -500,6 +534,18 @@ enum FanControlResumeContract {
                             && service.interruptedStop == "" && storedResume == nil,
                          "duplicate idle reports preserve the global reason without attributing it or scheduling a retry")
         }
+        reset()
+        var timed = active
+        timed.endsAt = Date().addingTimeInterval(60)
+        service.statusResponse = .success(timed)
+        service.applyConfiguration(manual)
+        var expired = FanControlSnapshot.empty
+        expired.stopReason = .timeLimit
+        service.statusResponse = .success(expired)
+        service.poll()
+        suite.expect(service.proxy.heartbeats == 1 && service.interruption == nil && service.interruptedStop == nil
+                        && !defaults.bool(forKey: DefaultsKey.fanControlRecoveryNeeded) && storedResume == nil,
+                     "a session with a deadline that runs its full time ends without an interruption notice")
         reset()
         service.resumeDidFail(.failure(.controlFailed, localStopReason: .hardwareChanged))
         suite.expect(service.interruption == .resumeFailed && service.scheduledResumes.isEmpty,
@@ -792,11 +838,16 @@ enum FanControlResumeContract {
             reset(stored: nil)
             checkIdleSwap(suite, outcome: outcome)
         }
+        for silence in Silence.allCases {
+            reset(stored: nil)
+            checkSilentHelper(suite, silence)
+        }
+        checkProcessPresence(suite)
         for panelOpen in [false, true] {
             reset(resume: panelOpen, stored: nil)
             MainActor.assumeIsolated { checkCardFeedback(suite, scenario: .sensorStop(panelOpen: panelOpen)) }
         }
-        for scenario: CardScenario in [.applyAvailability(.manual), .applyAvailability(.curve),
+        for scenario: CardScenario in [.fullSpeed, .applyAvailability(.manual), .applyAvailability(.curve),
                                        .otherClientStop(.heartbeat), .otherClientStop(.sleep), .otherClientStop(.otherOwnerActive),
                                        .activeConnectionLost(statusInFlight: false), .activeConnectionLost(statusInFlight: true),
                                        .failedFirstApply, .acceptedApplyReplyLost(sleepDuringApply: false),
@@ -844,7 +895,7 @@ enum FanControlResumeContract {
     private enum FirstObservation { case heartbeat, sleep, otherOwnerActive }
     private enum CardScenario {
         case sensorStop(panelOpen: Bool), failedFirstApply, acceptedApplyReplyLost(sleepDuringApply: Bool), confirm(Confirmation)
-        case activeConnectionLost(statusInFlight: Bool), applyAvailability(FanControlMode), otherClientStop(FirstObservation)
+        case activeConnectionLost(statusInFlight: Bool), applyAvailability(FanControlMode), otherClientStop(FirstObservation), fullSpeed
     }
 
     @MainActor private static func checkCardFeedback(_ suite: TestSuite, scenario: CardScenario) {
@@ -876,7 +927,8 @@ enum FanControlResumeContract {
                 set: { defaults.set($0, forKey: DefaultsKey.fanControlMode) }
             )).modeBinding
         }
-        func renderCard(apply: ((FanControlConfiguration) -> Void)? = nil) -> NSHostingView<FanControlCardContent> {
+        func renderCard(boost: FanBoostFeatureStrings? = nil, stop: (() -> Void)? = nil,
+                        apply: ((FanControlConfiguration) -> Void)? = nil) -> NSHostingView<FanControlCardContent> {
             let card = FanControlCardContent(
                 strings: strings, betaLabel: "Beta", snapshot: service.snapshot, fallbackFanSpeeds: [],
                 accessState: service.accessState, error: service.error, isWorking: service.isWorking,
@@ -884,8 +936,9 @@ enum FanControlResumeContract {
                 mode: mode, coolingLevel: .constant(defaults.values[DefaultsKey.fanControlCoolingLevel] as? Int ?? 100),
                 curves: .constant([FanControlConfiguration.defaultCurve]),
                 resume: .constant(defaults.bool(forKey: DefaultsKey.fanControlResume)),
-                temperatureUnit: .celsius, authorize: {}, applyConfiguration: apply ?? service.applyConfiguration,
-                stopCooling: service.returnToSystem
+                temperatureUnit: .celsius, authorize: {}, canRepairHelper: service.canRepairHelper,
+                repairHelper: service.repairHelper, applyConfiguration: apply ?? service.applyConfiguration,
+                stopCooling: stop ?? service.returnToSystem, boost: boost
             )
             let host: NSHostingView<FanControlCardContent>
             if let mounted = window.contentView as? NSHostingView<FanControlCardContent> {
@@ -963,6 +1016,45 @@ enum FanControlResumeContract {
             service.isWorking = false
             service.snapshot.temperatures = []
             expectApply(enabled: manual, "without a curve sensor")
+            return
+        case .fullSpeed:
+            // A stored mode must not bring the Apple Silicon controls back.
+            mode.wrappedValue = .curve
+            defaults.set(true, forKey: DefaultsKey.fanControlResume)
+            let boost = FanBoostFeatureStrings.enUS
+            let controller = FanControlRecoveryContract.Controller()
+            _ = controller.performRestore(reason: nil)
+            service.applyStatus(controller.statusResponse())
+            var applications: [FanControlConfiguration] = []
+            let idle = renderCard(boost: boost, apply: { applications.append($0) })
+            let idleTexts = texts(idle).map(\.text)
+            suite.expect(idleTexts.contains(strings.systemControl) && idleTexts.contains(boost.caption)
+                            && !idleTexts.contains(strings.resumeAfterRestart) && !idleTexts.contains(strings.safetyCaption)
+                            && button(labeled: strings.applyCurve, in: idle) == nil
+                            && button(labeled: strings.applyManual, in: idle) == nil,
+                         "the full-speed card hides modes, curves and resume: \(idleTexts)")
+            _ = button(labeled: boost.start, in: idle)?.accessibilityPerformPress?()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            suite.expect(applications == [.manual(level: FanControlPolicy.maximumCoolingLevel)],
+                         "its one button asks for full speed: \(applications)")
+
+            service.snapshot.isCooling = true
+            service.snapshot.endsAt = Date().addingTimeInterval(FanControlPolicy.coolingDuration)
+            var stops = 0
+            let running = renderCard(boost: boost, stop: { stops += 1 })
+            let status = texts(running).first { $0.id == "fanControl.status" }?.text ?? ""
+            _ = button(labeled: strings.returnToSystem, in: running)?.accessibilityPerformPress?()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            suite.expect(status.hasPrefix(boost.running) && status != boost.running && stops == 1
+                            && button(labeled: boost.start, in: running) == nil,
+                         "a running session shows the time left and can be ended early: \(status)")
+
+            service.snapshot.isCooling = false
+            service.snapshot.endsAt = nil
+            service.snapshot.stopReason = .timeLimit
+            let finished = texts(renderCard(boost: boost)).map(\.text)
+            suite.expect(!finished.contains(strings.controlStopped) && !finished.contains(strings.safetyStopped),
+                         "running out its time leaves no warning on the card")
             return
         case .otherClientStop(let observation):
             checkOtherClientStop(suite, observation: observation, expect: expectFeedback)
@@ -1489,6 +1581,140 @@ enum FanControlResumeContract {
                         && (outcome != .unregisterFailed || recorded == "previous")
                         && client.accessState == (registered || outcome == .unregisterFailed ? .enabled : .notRegistered),
                      "the recorded version and access state reflect the actual registration outcome (\(outcome))")
+    }
+
+    private static func checkProcessPresence(_ suite: TestSuite) {
+        typealias Presence = FanControlProcessPresence
+        let helper = "com.vorssaint.utils.fan-control", cut = "com.vorssaint.ut"
+        let path = "/Applications/Vorssaint.app/Contents/Library/LaunchServices/" + helper
+        let base = [Presence.Entry(pid: 1, name: "launchd"), .init(pid: 50, name: "Vorssaint")]
+        func presence(_ extra: [Presence.Entry], of name: String = helper, paths: [pid_t: String] = [:]) -> Presence {
+            Presence.of(name, in: base + extra, ownPID: 50) { paths[$0] }
+        }
+        suite.expect(presence([.init(pid: 7, name: cut)], paths: [7: path]) == .running,
+                     "a helper is found behind its cut kernel name")
+        suite.expect(presence([.init(pid: 7, name: cut)]) == .unverifiable
+                        && presence([.init(pid: 7, name: "")]) == .unverifiable
+                        && presence([.init(pid: 7, name: cut), .init(pid: 8, name: cut)], paths: [8: path]) == .running,
+                     "a possible helper whose path cannot be read is never reported absent")
+        suite.expect(presence([.init(pid: 7, name: "smd")]) == .absent
+                        && presence([.init(pid: 7, name: cut)], paths: [7: "/x/com.vorssaint.utils.dev.fan-control"]) == .absent,
+                     "an unreadable unrelated process or another variant's helper does not block the repair")
+        suite.expect(Presence.of(helper, in: nil, ownPID: 50) { _ in nil } == .unverifiable
+                        && Presence.of(helper, in: [], ownPID: 50) { _ in nil } == .unverifiable
+                        && Presence.of(helper, in: [base[1]], ownPID: 50) { _ in nil } == .unverifiable
+                        && Presence.of(helper, in: [base[0]], ownPID: 50) { _ in nil } == .unverifiable,
+                     "an incomplete process list proves nothing")
+        suite.expect(presence([], of: "Vorssaint") == .absent
+                        && presence([.init(pid: 60, name: "Vorssaint")], of: "Vorssaint",
+                                    paths: [60: "/Applications/Vorssaint.app/Contents/MacOS/Vorssaint"]) == .running,
+                     "another copy of the app counts as a possible client, this one does not")
+        // The real snapshot: root processes are listed and readable, this one is in it.
+        let entries = Presence.systemEntries()
+        suite.expect(Presence.of("launchd", in: entries, ownPID: getpid(), path: Presence.systemPath) == .running
+                        && Presence.of("vorssaint-no-such-process", in: entries, ownPID: getpid(),
+                                       path: Presence.systemPath) == .absent,
+                     "the system's process list proves both presence and absence")
+    }
+
+    private enum Silence: CaseIterable {
+        case repaired, notAbsent, takenOver, registerFailed, disabled, lateReply, recovering, cooling
+    }
+
+    /// A helper that macOS does not launch: reads get no reply and no error.
+    private static func checkSilentHelper(_ suite: TestSuite, _ silence: Silence) {
+        let helper = idleHelper()
+        let client = Service.shared
+        let registration = Service.appService
+        let key = DefaultsKey.fanControlHelperVersion
+        let recovery = DefaultsKey.fanControlRecoveryNeeded
+        let session = UUID(), other = UUID()
+        UserDefaults.standard.removeObject(forKey: key)
+        connect(client, to: helper, session: session)
+        if silence == .cooling {
+            client.panelDidAppear()
+            client.applyConfiguration(.manual(level: 100))
+            suite.expect(client.snapshot.isCooling && client.hadActiveControl, "control is active before the heartbeat")
+            // A heartbeat whose reply never arrives.
+            _ = client.beginRequest()
+        } else {
+            if silence == .recovering { client.observeFailedHandoff(nil) }
+            client.proxy.holdNextStatus = true
+            if silence == .recovering { client.requestStatus() } else { client.panelDidAppear() }
+        }
+        client.poll()
+        suite.expect(client.requestInFlight == .read && !client.helperIsSilent && !client.canRepairHelper,
+                     "a slow reply is waited for before the limit (\(silence))")
+        let late = client.proxy.heldStatus
+        client.proxy.heldStatus = nil
+        if silence == .lateReply {
+            late?()
+            client.requestStartedAt -= Service.readTimeout
+            client.poll()
+            suite.expect(client.error == nil && !client.helperIsSilent && registration.unregisterAttempts == 0,
+                         "a slow first launch that answers in time is a working helper")
+            return
+        }
+        client.requestStartedAt -= Service.readTimeout
+        client.poll()
+        suite.expect(client.requestInFlight == nil && client.helperIsSilent && client.error == .helperUnavailable
+                        && registration.unregisterAttempts == 0 && client.heldAbsenceCheck == nil,
+                     "silence ends the wait and never touches the registration by itself (\(silence))")
+        late?()
+        suite.expect(client.error == .helperUnavailable && client.helperIsSilent,
+                     "a reply after the limit is ignored (\(silence))")
+        if silence == .recovering || silence == .cooling {
+            client.repairHelper()
+            suite.expect(client.awaitingSystemControl && UserDefaults.standard.bool(forKey: recovery)
+                            && !client.canRepairHelper && client.heldAbsenceCheck == nil
+                            && registration.unregisterAttempts == 0,
+                         "silence while fans may be held keeps the recovery and offers no repair (\(silence))")
+            let reads = client.proxy.statusReads
+            connect(client, to: helper, session: session)
+            for _ in 0..<client.recoveryPollInterval { client.poll() }
+            suite.expect(client.proxy.statusReads > reads, "recovery asks again after a silent read (\(silence))")
+            return
+        }
+        Service.allowsUnreservedRepair = false
+        client.repairHelper()
+        suite.expect(!client.canRepairHelper && client.heldAbsenceCheck == nil,
+                     "an official build never replaces a helper it cannot reserve (\(silence))")
+        Service.allowsUnreservedRepair = true
+        suite.expect(client.canRepairHelper, "a silent helper with idle fans can be repaired (\(silence))")
+        client.repairHelper()
+        client.repairHelper()
+        let check = client.heldAbsenceCheck
+        client.heldAbsenceCheck = nil
+        suite.expect(check != nil && client.isWorking && registration.unregisterAttempts == 0,
+                     "repair first checks that no helper can be holding the fans (\(silence))")
+        registration.registerFails = silence == .registerFailed
+        if silence == .disabled {
+            Environment.available = false
+            client.syncWithPreferences()
+        }
+        if silence == .takenOver {
+            // The helper starts after all and another client takes the fans: the check sees its process.
+            _ = helper.applyConfiguration(session: other, configuration: .manual(level: 45), duration: nil)
+        }
+        let absent = silence == .repaired || silence == .registerFailed
+        connect(client, to: helper, session: session)
+        check?(absent)
+        deliverRegistrationCallbacks()
+        if silence != .disabled {
+            suite.expect(registration.unregisterAttempts == (absent ? 1 : 0)
+                            && registration.registerAttempts == (absent ? 1 : 0) && !client.isWorking
+                            && helper.hardware?.restores == 0
+                            && helper.owner == (silence == .takenOver ? other : nil),
+                         "only a verified absent helper is registered again, once (\(silence))")
+        } else {
+            suite.expect(registration.registerAttempts == 0 && client.proxy.preparationCount == 1,
+                         "turning the feature off during the check goes through the reserved removal")
+        }
+        if silence == .repaired {
+            suite.expect(client.error == nil && !client.helperIsSilent && !client.canRepairHelper
+                            && UserDefaults.standard.string(forKey: key) == Service.helperVersion,
+                         "the repaired helper answers and its version is recorded")
+        }
     }
 
     private static func checkDisableWithOtherOwner(_ suite: TestSuite, legacy: Bool) {

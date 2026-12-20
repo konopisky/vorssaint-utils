@@ -748,6 +748,7 @@ def main():
                         "    static func recoverIfNeeded(", "    func syncWithPreferences(",
                         "    func refresh()", "    func panelDidAppear()", "    func panelDidDisappear()",
                         "    private func replaceRegistrationIfNeeded(",
+                        "    private func abandonSilentRead()", "    var canRepairHelper:", "    func repairHelper()",
                         "    private func replaceReservedRegistration(",
                         "    func returnToSystem(", "    func forgetResume(", "    private func dismissStop(",
                         "    func resumePreferenceDidChange(",
@@ -795,6 +796,10 @@ def main():
                         "    private func statusResponse()", "    private func currentSnapshot()"])
           + "}\n}\n")
     fan_hardware = "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift"
+    write("FanControlIdentifiersContract.swift",
+          "import CryptoKit\nimport Foundation\nimport Security\nextension FanControlIdentifiersContract {\n"
+          + declaration("Sources/Vorssaint/Services/FanControl/FanControlXPC.swift", "enum FanControlIdentifiers {")
+          + "}\n")
     write("FanControlHardwareContract.swift", "import Foundation\nextension FanControlHardwareContract {\n"
           + declaration(fan_hardware, "enum FanControlHardwareError:")
           + declaration(fan_hardware, "final class FanControlHardware {")

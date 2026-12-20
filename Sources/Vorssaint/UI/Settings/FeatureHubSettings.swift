@@ -1369,7 +1369,10 @@ extension AppFeature {
         case .monitorDisk: return hub.descMonitorDisk
         case .monitorPower: return hub.descMonitorPower
         case .connectedDevices: return FeatureStrings.connectedDevices(L10n.shared.language).hubDescription
-        case .fanControl: return FeatureStrings.fanControl(L10n.shared.language).hubDescription
+        case .fanControl:
+            return FanControlPlatform.current == .intel
+                ? FeatureStrings.fanBoost(L10n.shared.language).caption
+                : FeatureStrings.fanControl(L10n.shared.language).hubDescription
         }
     }
 }

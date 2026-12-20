@@ -503,6 +503,7 @@ if (( TEST )); then
         Sources/Vorssaint/Core/KeepAwakeStrings.swift
         Sources/Vorssaint/Core/BluetoothSleepStrings.swift
         Sources/Vorssaint/Core/PermissionGuideStrings.swift
+        Sources/Vorssaint/Core/FanBoostStrings.swift
         Sources/Vorssaint/Core/FanControlStrings.swift
         Sources/Vorssaint/Core/ConnectedDevicesStrings.swift
         Sources/Vorssaint/Services/FanControl/FanControlSupport.swift
@@ -812,6 +813,14 @@ if (( ! DEV )); then
     find build -mindepth 1 -maxdepth 1 ! -name objects ! -name generated-tests \
         ! -name metrics-tests ! -name metrics-tests.stamp -exec rm -rf {} + 2>/dev/null || true
 fi
+# Fan Control's XPC trust follows the identity the bundle will be signed with.
+# A Developer ID build keeps the official team requirement and nothing else;
+# any other build pins app and helper to their shared leaf certificate.
+if [[ -n "$(developer_id_identity)" ]]; then
+    FAN_CONTROL_SIGNING_FLAGS=()
+else
+    FAN_CONTROL_SIGNING_FLAGS=(-D VORSSAINT_LOCAL_SIGNING)
+fi
 APP_OBJECT_DIR="build/objects/$EXECUTABLE"
 mkdir -p build "$APP_OBJECT_DIR"
 APP_OUTPUT_FILE_MAP="$APP_OBJECT_DIR/output-file-map.json"
@@ -824,7 +833,7 @@ swiftc "${APP_OPTIMIZATION_FLAGS[@]}" -incremental -enable-batch-mode -j "$(sysc
     -output-file-map "$APP_OUTPUT_FILE_MAP" \
     -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" "${VM_STATISTICS_COMPAT_FLAGS[@]}" "${HID_EVENT_SYSTEM_FLAGS[@]}" \
     "${CORE_AUDIO_TAP_FLAGS[@]}" "${GIF_CODEC_FLAGS[@]}" \
-    "${BUILD_VARIANT_FLAGS[@]}" \
+    "${BUILD_VARIANT_FLAGS[@]}" "${FAN_CONTROL_SIGNING_FLAGS[@]}" \
     "${APP_SOURCES[@]}" "${GIF_CODEC_OBJECTS[@]}" -o "build/$EXECUTABLE"
 xcrun dyld_info -imports "build/$EXECUTABLE" | awk -f Tests/AudioTapImports.awk
 
@@ -839,6 +848,7 @@ swiftc -O -parse-as-library -application-extension -emit-executable \
 
 echo "▸ Compiling protected fan helper…"
 swiftc -O -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" "${BUILD_VARIANT_FLAGS[@]}" \
+    "${FAN_CONTROL_SIGNING_FLAGS[@]}" \
     Sources/Vorssaint/Services/FanControl/FanControlSupport.swift \
     Sources/Vorssaint/Services/FanControl/FanControlXPC.swift \
     Sources/Vorssaint/Services/SystemMonitor/SMCClient.swift \

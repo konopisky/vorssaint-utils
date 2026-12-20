@@ -126,6 +126,56 @@ enum FanControlStopReason: String, Codable, Equatable, Sendable {
     case recovery
 }
 
+/// Whether an executable runs, judged from one complete process list. What
+/// cannot be read about a possible match is never taken for its absence.
+enum FanControlProcessPresence: Equatable {
+    case running, absent, unverifiable
+
+    struct Entry {
+        let pid: pid_t
+        /// The kernel's name, readable for every process but cut to 16 bytes.
+        let name: String
+    }
+
+    static func of(_ executable: String, in entries: [Entry]?, ownPID: pid_t,
+                   path: (pid_t) -> String?) -> FanControlProcessPresence {
+        guard !executable.isEmpty, let entries, entries.contains(where: { $0.pid == 1 }),
+              entries.contains(where: { $0.pid == ownPID }) else { return .unverifiable }
+        var result = FanControlProcessPresence.absent
+        for entry in entries where entry.pid != ownPID {
+            let mayMatch = entry.name.isEmpty || entry.name == executable
+                || (entry.name.utf8.count >= 15 && executable.hasPrefix(entry.name))
+            guard mayMatch else { continue }
+            guard let path = path(entry.pid) else { result = .unverifiable; continue }
+            if (path as NSString).lastPathComponent == executable { return .running }
+        }
+        return result
+    }
+
+    /// Every process in one kernel snapshot, or nil when it did not fit.
+    static func systemEntries() -> [Entry]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var processes = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 128)
+        size = processes.count * stride
+        guard sysctl(&mib, 3, &processes, &size, nil, 0) == 0, size.isMultiple(of: stride),
+              size / stride < processes.count else { return nil }
+        return processes.prefix(size / stride).map { process in
+            let name = withUnsafeBytes(of: process.kp_proc.p_comm) { bytes in
+                String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            return Entry(pid: process.kp_proc.p_pid, name: name)
+        }
+    }
+
+    static func systemPath(_ pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : nil
+    }
+}
+
 enum FanControlErrorCode: String, Codable, Equatable, Error, Sendable {
     case noFans
     case unsupportedHardware
@@ -163,8 +213,46 @@ struct FanControlResponse: Codable, Equatable, Sendable {
     }
 }
 
+/// Which SMC fan protocol the helper speaks. Apple Silicon and Intel share
+/// key names but not their meaning, so every Intel write is limited to
+/// the models in `FanControlPolicy.intelProfiles`.
+enum FanControlPlatform: Equatable, Sendable {
+    case appleSilicon
+    case intel
+
+    static let current: FanControlPlatform = {
+        #if arch(x86_64)
+        // An Intel build translated by Rosetta still runs on Apple Silicon.
+        var arm64: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("hw.optional.arm64", &arm64, &size, nil, 0) == 0, arm64 == 1 {
+            return .appleSilicon
+        }
+        return .intel
+        #else
+        return .appleSilicon
+        #endif
+    }()
+}
+
+/// An Intel Mac whose SMC fan layout has been read on the machine itself.
+/// Control is offered only when the live keys still match this profile.
+struct IntelFanControlProfile: Equatable, Sendable {
+    let modelIdentifier: String
+    let fanCount: Int
+    /// Reported F<n>Mn must fall in this range for every fan.
+    let minimumRPM: ClosedRange<Double>
+    /// Reported F<n>Mx must fall in this range for every fan.
+    let maximumRPM: ClosedRange<Double>
+    /// Whether a supervised hardware test has confirmed what F<n>Md and
+    /// F<n>Tg writes do and that writing Md = 0 hands the fans back. Until
+    /// then the helper reads this model in full but refuses every write.
+    let writesAccepted: Bool
+}
+
 enum FanControlPolicy {
-    /// Retained only for the legacy XPC entry point used by older app builds.
+    /// Length of an Intel full-speed session, and of sessions started through
+    /// the legacy XPC entry point used by older app builds.
     static let coolingDuration: TimeInterval = 15 * 60
     static let heartbeatLimit: TimeInterval = 7
     static let verificationFailureLimit = 3
@@ -184,6 +272,69 @@ enum FanControlPolicy {
 
     static func isAutomaticMode(_ mode: UInt8) -> Bool {
         mode == 0 || mode == 3
+    }
+
+    /// Intel T2 SMCs document only 0 (automatic) and 1 (forced). Any other
+    /// value is an unknown state, never mistaken for the system's control.
+    static func isAutomaticMode(_ mode: UInt8, platform: FanControlPlatform) -> Bool {
+        switch platform {
+        case .appleSilicon: return isAutomaticMode(mode)
+        case .intel: return mode == 0
+        }
+    }
+
+    /// MacBookPro16,1 (16-inch 2019, i9-9880H, T2), read on the machine:
+    /// FNum 2 (ui8); F0/F1 Ac, Mn, Mx, Tg are `flt `; F0Md/F1Md are `ui8 `
+    /// and read 0 under system control; minimums 1836/1700 and maximums
+    /// 5616/5200 RPM; no `Ftst` and no legacy `FS! ` key.
+    static let intelProfiles: [IntelFanControlProfile] = [
+        IntelFanControlProfile(modelIdentifier: "MacBookPro16,1", fanCount: 2,
+                               minimumRPM: 1_000...2_500, maximumRPM: 4_500...6_500,
+                               writesAccepted: true),
+    ]
+
+    static func intelProfile(modelIdentifier: String?) -> IntelFanControlProfile? {
+        guard let modelIdentifier else { return nil }
+        return intelProfiles.first { $0.modelIdentifier == modelIdentifier }
+    }
+
+    /// Intel offers one thing: both fans at their maximum for a limited time.
+    /// Once they get there the session needs no temperature limit of its own.
+    static func accepts(_ configuration: FanControlConfiguration,
+                        platform: FanControlPlatform) -> Bool {
+        switch platform {
+        case .appleSilicon:
+            return true
+        case .intel:
+            return configuration.mode == .system
+                || (configuration.mode == .manual && configuration.manualLevel == maximumCoolingLevel)
+        }
+    }
+
+    /// The helper ends every Intel session itself, whatever the app asked for.
+    static func sessionDuration(requested: TimeInterval?,
+                                platform: FanControlPlatform) -> TimeInterval? {
+        platform == .intel ? coolingDuration : requested
+    }
+
+    /// Time a fan gets to reach a new target before a slower actual speed
+    /// counts as lost control.
+    static let intelSpinUpGrace: TimeInterval = 20
+
+    /// Below the target the fan should have reached, beyond the spin-up
+    /// grace. A faster fan is never a fault: it is still cooling more.
+    static func intelActualSpeedHolds(actual: Double?, target: Double,
+                                      sinceTargetSet: TimeInterval) -> Bool {
+        guard let actual, validReading(actual) else { return false }
+        if sinceTargetSet < intelSpinUpGrace { return true }
+        return actual >= target - max(300, target * 0.1)
+    }
+
+    static func intelBoundsMatch(minimum: Double, maximum: Double,
+                                 profile: IntelFanControlProfile) -> Bool {
+        validBounds(minimum: minimum, maximum: maximum)
+            && profile.minimumRPM.contains(minimum)
+            && profile.maximumRPM.contains(maximum)
     }
 
     static func fanCount(from value: Double) -> Int? {

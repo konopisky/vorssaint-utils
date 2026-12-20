@@ -20,6 +20,8 @@ final class FanControlService: ObservableObject {
     @Published private(set) var snapshot: FanControlSnapshot = .empty
     @Published private(set) var error: FanControlErrorCode?
     @Published private(set) var isWorking = false
+    /// The last status or heartbeat got neither a reply nor an error.
+    @Published private(set) var helperIsSilent = false
     @Published private(set) var interruption: FanControlInterruption? = {
         if let dismissed = UserDefaults.standard.string(forKey: DefaultsKey.fanControlDismissedStop) {
             return .dismissed(FanControlStopReason(rawValue: dismissed))
@@ -40,6 +42,10 @@ final class FanControlService: ObservableObject {
     private var requestGeneration = 0
     private var tickCount = 0
     private var registrationAttemptedVersion: String?
+    private var requestStartedAt: TimeInterval = 0
+    /// Long enough for a first launch that macOS still has to assess.
+    private static let readTimeout: TimeInterval = 15
+    private static let allowsUnreservedRepair = FanControlIdentifiers.allowsUnreservedRepair
     private var observingWorkspace = false
     private var resumeAttempt: DispatchWorkItem?
     private var resumeFailures = 0
@@ -65,6 +71,8 @@ final class FanControlService: ObservableObject {
         UserDefaults.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded)
             && UserDefaults.standard.string(forKey: DefaultsKey.fanControlInterruptedStop) != nil
     }()
+
+    private static let platform = FanControlPlatform.current
 
     private static var appService: SMAppService {
         SMAppService.daemon(plistName: FanControlIdentifiers.plistName)
@@ -508,7 +516,10 @@ final class FanControlService: ObservableObject {
     private static var resumableConfiguration: FanControlConfiguration? {
         // Picking System in the card is a return to System too, even when a
         // safety stop had already handed the fans back and left no button.
-        guard !UserDefaults.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded),
+        // Intel full speed is always the user's own press, whatever an older
+        // build or another Mac left in the preferences.
+        guard Self.platform != .intel,
+              !UserDefaults.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded),
               UserDefaults.standard.string(forKey: DefaultsKey.fanControlInterruptedStop) == nil,
               AppFeature.fanControl.isAvailable,
               UserDefaults.standard.bool(forKey: DefaultsKey.fanControlResume),
@@ -584,7 +595,10 @@ final class FanControlService: ObservableObject {
             // Even on the same connection, an idle heartbeat returns global
             // status. Another client may have started and stopped between reads.
             if response.succeeded {
-                recordInterruption(nil)
+                // A session with a deadline that ran its full time was not interrupted.
+                if snapshot.endsAt == nil || response.snapshot.stopReason != .timeLimit {
+                    recordInterruption(nil)
+                }
             } else {
                 observeFailedHandoff(nil)
             }
@@ -625,7 +639,7 @@ final class FanControlService: ObservableObject {
     }
 
     private func rememberForResume(_ configuration: FanControlConfiguration) {
-        guard AppFeature.fanControl.isAvailable,
+        guard Self.platform != .intel, AppFeature.fanControl.isAvailable,
               UserDefaults.standard.bool(forKey: DefaultsKey.fanControlResume),
               UserDefaults.standard.string(forKey: DefaultsKey.fanControlMode) != FanControlMode.system.rawValue,
               let stored = FanControlConfiguration.encodeResume(configuration) else { return }
@@ -758,6 +772,7 @@ final class FanControlService: ObservableObject {
         }
         snapshot = response.snapshot
         error = response.error
+        helperIsSilent = false
     }
 
     private func recordInterruption(_ reason: FanControlStopReason?, applyFailed: Bool = false) {
@@ -783,6 +798,7 @@ final class FanControlService: ObservableObject {
     private func beginRequest(_ request: FanControlRequest = .read) -> Int {
         requestGeneration += 1
         requestInFlight = request
+        requestStartedAt = ProcessInfo.processInfo.systemUptime
         return requestGeneration
     }
 
@@ -836,7 +852,48 @@ final class FanControlService: ObservableObject {
         }
     }
 
-    private func replaceReservedRegistration(using reservation: NSXPCConnection) {
+    /// A helper that cannot launch answers with neither a reply nor an error.
+    /// Treat the wait like a lost connection: late replies no longer count, and
+    /// control that was active stays marked for recovery.
+    private func abandonSilentRead() {
+        guard let silent = connection else { return }
+        silent.invalidate()
+        connectionLost(silent)
+        helperIsSilent = true
+    }
+
+    /// Whether the card may offer to register the helper again. Silence alone
+    /// does not say why the helper is missing, so only the user starts it.
+    var canRepairHelper: Bool {
+        Self.allowsUnreservedRepair && helperIsSilent && error == .helperUnavailable && accessState == .enabled
+            && AppFeature.fanControl.isAvailable && !snapshot.isCooling && !hadActiveControl
+            && !awaitingSystemControl && !checkingUnregister
+            && !UserDefaults.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded)
+    }
+
+    /// Maintenance for locally signed builds, at the user's request. A helper
+    /// that does not run cannot be reserved. Its absence and automatic fans are
+    /// verified instead, which still leaves a moment before it is unregistered.
+    func repairHelper() {
+        guard canRepairHelper, !isWorking else { return }
+        let generation = beginRequest(.replaceRegistration)
+        let silent = connection
+        connection = nil
+        silent?.invalidate()
+        isWorking = true
+        confirmHelperIsAbsent { confirmed in
+            guard generation == self.requestGeneration else { return }
+            if confirmed, self.canRepairHelper {
+                self.replaceReservedRegistration(using: nil)
+                return
+            }
+            self.requestInFlight = nil
+            self.isWorking = false
+            if !AppFeature.fanControl.isAvailable { self.restoreThenUnregister() }
+        }
+    }
+
+    private func replaceReservedRegistration(using reservation: NSXPCConnection?) {
         let current = Self.helperVersion
         registrationAttemptedVersion = current
         // The reservation must outlive the panel and all its requests until
@@ -846,7 +903,7 @@ final class FanControlService: ObservableObject {
         isWorking = true
         Self.appService.unregister { error in
             DispatchQueue.main.async {
-                reservation.invalidate()
+                reservation?.invalidate()
                 guard generation == self.requestGeneration else { return }
                 self.requestInFlight = nil
                 self.isWorking = false
@@ -869,6 +926,26 @@ final class FanControlService: ObservableObject {
                     self.error = .helperUnavailable
                 }
             }
+        }
+    }
+
+    /// Confirms without the helper that nobody can be holding the fans: no
+    /// helper, no other copy of the app to ask it for control, no session
+    /// marker and every fan in automatic mode. Anything unreadable refuses.
+    private func confirmHelperIsAbsent(_ completion: @escaping (Bool) -> Void) {
+        probeQueue.async {
+            if self.probeHardware == nil { self.probeHardware = FanControlHardware() }
+            let fans = (try? self.probeHardware?.readOnlySnapshot())?.fans ?? []
+            var info = stat()
+            let client = Bundle.main.executableURL?.lastPathComponent ?? ""
+            let entries = FanControlProcessPresence.systemEntries()
+            let confirmed = !fans.isEmpty && !fans.contains(where: \.isManuallyControlled)
+                && lstat(FanControlIdentifiers.sessionMarkerPath, &info) != 0 && errno == ENOENT
+                && [client, FanControlIdentifiers.helperID].allSatisfy {
+                    FanControlProcessPresence.of($0, in: entries, ownPID: getpid(),
+                                                 path: FanControlProcessPresence.systemPath) == .absent
+                }
+            DispatchQueue.main.async { completion(confirmed) }
         }
     }
 
@@ -1079,6 +1156,11 @@ final class FanControlService: ObservableObject {
 
     private func poll() {
         tickCount += 1
+        if requestInFlight == .read,
+           ProcessInfo.processInfo.systemUptime - requestStartedAt >= Self.readTimeout {
+            abandonSilentRead()
+            return
+        }
         if awaitingSystemControl || checkingUnregister {
             guard requestInFlight == nil, tickCount.isMultiple(of: recoveryPollInterval) else { return }
             refreshAccessState()
