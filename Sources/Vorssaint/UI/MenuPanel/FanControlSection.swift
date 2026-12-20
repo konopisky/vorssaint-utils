@@ -38,7 +38,7 @@ struct FanControlSection: View {
                                   resume: $resume,
                                   temperatureUnit: displayTemperatureUnit,
                                   authorize: service.authorize,
-                                  applyConfiguration: apply,
+                                  applyConfiguration: service.applyConfiguration,
                                   stopCooling: service.returnToSystem,
                                   boost: FanControlPlatform.current == .intel
                                       ? FeatureStrings.fanBoost(l10n.language) : nil)
@@ -47,12 +47,6 @@ struct FanControlSection: View {
                 .onDisappear { service.panelDidDisappear() }
                 .onChange(of: resume) { _, _ in service.resumePreferenceDidChange() }
         }
-    }
-
-    private func apply(_ configuration: FanControlConfiguration) {
-        // A full-speed session on Intel never resumes after sleep or a restart.
-        if FanControlPlatform.current == .intel { modeRaw = FanControlMode.system.rawValue }
-        service.applyConfiguration(configuration)
     }
 
     private var modeBinding: Binding<FanControlMode> {

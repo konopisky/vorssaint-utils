@@ -66,6 +66,8 @@ final class FanControlService: ObservableObject {
             && UserDefaults.standard.string(forKey: DefaultsKey.fanControlInterruptedStop) != nil
     }()
 
+    private static let platform = FanControlPlatform.current
+
     private static var appService: SMAppService {
         SMAppService.daemon(plistName: FanControlIdentifiers.plistName)
     }
@@ -508,7 +510,10 @@ final class FanControlService: ObservableObject {
     private static var resumableConfiguration: FanControlConfiguration? {
         // Picking System in the card is a return to System too, even when a
         // safety stop had already handed the fans back and left no button.
-        guard !UserDefaults.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded),
+        // Intel full speed is always the user's own press, whatever an older
+        // build or another Mac left in the preferences.
+        guard Self.platform != .intel,
+              !UserDefaults.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded),
               UserDefaults.standard.string(forKey: DefaultsKey.fanControlInterruptedStop) == nil,
               AppFeature.fanControl.isAvailable,
               UserDefaults.standard.bool(forKey: DefaultsKey.fanControlResume),
@@ -628,7 +633,7 @@ final class FanControlService: ObservableObject {
     }
 
     private func rememberForResume(_ configuration: FanControlConfiguration) {
-        guard AppFeature.fanControl.isAvailable,
+        guard Self.platform != .intel, AppFeature.fanControl.isAvailable,
               UserDefaults.standard.bool(forKey: DefaultsKey.fanControlResume),
               UserDefaults.standard.string(forKey: DefaultsKey.fanControlMode) != FanControlMode.system.rawValue,
               let stored = FanControlConfiguration.encodeResume(configuration) else { return }

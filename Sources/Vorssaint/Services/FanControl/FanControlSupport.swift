@@ -249,8 +249,7 @@ enum FanControlPolicy {
     }
 
     /// Intel offers one thing: both fans at their maximum for a limited time.
-    /// The system never asks for more than that, so a session can only add
-    /// cooling and needs no temperature limit of its own.
+    /// Once they get there the session needs no temperature limit of its own.
     static func accepts(_ configuration: FanControlConfiguration,
                         platform: FanControlPlatform) -> Bool {
         switch platform {

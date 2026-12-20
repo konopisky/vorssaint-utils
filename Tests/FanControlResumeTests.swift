@@ -155,6 +155,7 @@ enum FanControlResumeContract {
         static let appService = Registration()
         static var shared = Service()
         static var helperVersion = "bundled"
+        static var platform = FanControlPlatform.appleSilicon
         static let log = Logger(subsystem: "com.vorssaint.tests", category: "FanControlResume")
         var accessState = AccessState.enabled
         var snapshot = FanControlSnapshot.empty
@@ -213,6 +214,7 @@ enum FanControlResumeContract {
         func reset(resume: Bool = true, stored: FanControlConfiguration? = manual,
                    recovery: Bool = false) {
             Environment.available = true
+            Service.platform = .appleSilicon
             Service.appService.unregisterCalls = 0
             Service.appService.registerCalls = 0
             Service.appService.unregisterAttempts = 0
@@ -236,6 +238,27 @@ enum FanControlResumeContract {
             ProcessInfo.processInfo.thermalState = .nominal
         }
         var storedResume: String? { defaults.string(forKey: DefaultsKey.fanControlResumeConfiguration) }
+
+        // Preferences an older build or a migrated Apple Silicon Mac can leave behind.
+        for platform in [FanControlPlatform.appleSilicon, .intel] {
+            let resumes = platform == .appleSilicon
+            reset(stored: .manual(level: 100))
+            Service.platform = platform
+            Service.recoverIfNeeded()
+            suite.expect(service.applied.isEmpty == !resumes && service.interruption == nil,
+                         "a stored full-speed session resumes at launch only on Apple Silicon")
+            reset(stored: .manual(level: 100))
+            Service.platform = platform
+            service.workspaceIsSleeping = true
+            service.workspaceDidWake()
+            service.retryResume()
+            suite.expect(service.applied.isEmpty == !resumes && service.scheduledResumes.isEmpty,
+                         "a stored full-speed session resumes after sleep only on Apple Silicon")
+            reset(stored: nil)
+            Service.platform = platform
+            service.rememberForResume(.manual(level: 100))
+            suite.expect((storedResume != nil) == resumes, "Intel never stores a session to resume")
+        }
 
         reset(resume: false, recovery: true)
         Service.recoverIfNeeded()

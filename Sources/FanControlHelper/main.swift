@@ -319,7 +319,15 @@ private final class FanControlController {
               let level = requestedLevel(for: configuration, hardware: hardware) else {
             return .failure(.controlFailed, snapshot: currentSnapshot())
         }
-        let duration = FanControlPolicy.sessionDuration(requested: duration, platform: hardware.platform)
+        if hardware.platform == .intel {
+            // Asking again never extends a full-speed session. It only gets the
+            // check the watchdog would do now, the original deadline included.
+            lastHeartbeatUptime = ProcessInfo.processInfo.systemUptime
+            watchdogTick()
+            return isCooling
+                ? .success(currentSnapshot(), supportsOwnedRestore: true)
+                : .failure(.controlFailed, snapshot: currentSnapshot(), localStopReason: lastStopReason)
+        }
         do {
             _ = try hardware.updateCooling(level: level)
             activeConfiguration = configuration
@@ -505,9 +513,14 @@ private final class FanControlController {
         } else {
             deadlineNow = Date()
         }
-        // An Intel session already runs the fans at their maximum. Ending it
-        // because the Mac is hot could only slow them down.
-        let thermalState = hardware?.platform == .intel ? .nominal : ProcessInfo.processInfo.thermalState
+        // Heat alone does not end an Intel session: the fans are at their
+        // maximum because the Mac is hot. A critical state still does until
+        // the actual speeds prove that the fans got there.
+        var thermalState = ProcessInfo.processInfo.thermalState
+        if let hardware, hardware.platform == .intel,
+           thermalState != .critical || hardware.fullSpeedConfirmed() {
+            thermalState = .nominal
+        }
         return FanControlPolicy.restoreReason(
             now: deadlineNow,
             endsAt: endsAt,

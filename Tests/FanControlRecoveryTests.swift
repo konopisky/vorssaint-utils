@@ -30,6 +30,8 @@ enum FanControlRecoveryContract {
         var gpuPoweredDown = false
         var platform = FanControlPlatform.appleSilicon
 
+        func fullSpeedConfirmed() -> Bool { false }
+
         func validateAutomaticControl() throws {
             if isManual { throw FanControlHardwareError.alreadyControlled }
         }

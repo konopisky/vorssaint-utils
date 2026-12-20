@@ -108,6 +108,8 @@ final class FanControlHardware {
             throw FanControlHardwareError.alreadyControlled
         }
 
+        if platform == .intel { return try startIntelFullSpeed(fans) }
+
         let targets = try coolingTargets(for: fans, level: level)
 
         // Keep the target write adjacent to manual mode. The thermal controller
@@ -120,13 +122,6 @@ final class FanControlHardware {
         if directSucceeded {
             Thread.sleep(forTimeInterval: 0.25)
             directSucceeded = fans.allSatisfy { (try? modeValue($0.mode)) == 1 }
-        }
-
-        if !directSucceeded, platform == .intel {
-            // No documented way to coax an Intel SMC into manual mode: release
-            // whatever stuck and leave the fans with the system.
-            _ = restoreAutomatic()
-            throw FanControlHardwareError.operationFailed
         }
 
         if !directSucceeded {
@@ -174,6 +169,39 @@ final class FanControlHardware {
         } catch {
             _ = restoreAutomatic()
             throw error
+        }
+    }
+
+    /// One write per key. The first refused write stops the takeover before
+    /// another fan is touched, and every fan goes back to the system: there is
+    /// no documented way to coax an Intel SMC into manual mode.
+    private func startIntelFullSpeed(_ fans: [Fan]) throws -> [FanControlFanReading] {
+        // The limits as they are now, not as discovery cached them.
+        let targets = try fans.map { fan -> Double in
+            guard let profile = intelProfile,
+                  let minimum = client.readValue(fan.minimum),
+                  let maximum = client.readValue(fan.maximum),
+                  FanControlPolicy.intelBoundsMatch(minimum: minimum, maximum: maximum,
+                                                    profile: profile) else {
+                throw FanControlHardwareError.unsupported
+            }
+            return maximum
+        }
+        do {
+            for (fan, target) in zip(fans, targets) {
+                try client.writeBytes([1], to: fan.mode)
+                try client.writeValue(target, to: fan.target)
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+            guard verifyCooling(fans, targets: targets, attempts: 10) else {
+                throw FanControlHardwareError.operationFailed
+            }
+            activeTargets = targets
+            targetsSetAt = ProcessInfo.processInfo.systemUptime
+            return try readings(for: fans)
+        } catch {
+            _ = restoreAutomatic()
+            throw FanControlHardwareError.operationFailed
         }
     }
 
@@ -305,13 +333,27 @@ final class FanControlHardware {
         }
     }
 
-    /// Manual mode, the verified target and an actual speed that keeps up.
+    /// Whether every Intel fan is measurably at the speed it was asked for.
+    /// Until then the session has not proven it cools better than the system.
+    func fullSpeedConfirmed() -> Bool {
+        guard platform == .intel, let fans = try? discoverControlledFans(),
+              fans.count == activeTargets.count else { return false }
+        return zip(fans, activeTargets).allSatisfy { fan, target in
+            FanControlPolicy.intelActualSpeedHolds(actual: client.readValue(fan.actual), target: target,
+                                                   sinceTargetSet: FanControlPolicy.intelSpinUpGrace)
+        }
+    }
+
+    /// Manual mode, the verified target still equal to the fan's reported
+    /// maximum, and an actual speed that keeps up.
     private func intelControlIntact(_ fans: [Fan]) -> Bool {
         guard verifyCooling(fans, targets: activeTargets) else { return false }
         let elapsed = ProcessInfo.processInfo.systemUptime - targetsSetAt
         return zip(fans, activeTargets).allSatisfy { fan, target in
-            FanControlPolicy.intelActualSpeedHolds(actual: client.readValue(fan.actual),
-                                                   target: target, sinceTargetSet: elapsed)
+            guard let maximum = client.readValue(fan.maximum),
+                  FanControlPolicy.targetRPMMatches(target: target, expected: maximum) else { return false }
+            return FanControlPolicy.intelActualSpeedHolds(actual: client.readValue(fan.actual),
+                                                          target: target, sinceTargetSet: elapsed)
         }
     }
 

@@ -225,8 +225,34 @@ enum FanControlHardwareContract {
                         && stubbornState.intelAutomatic
                         && !stubbornState.writes.contains { $0.key == "Ftst" }
                         && stubbornState.writes.filter { $0.key.hasSuffix("Md") && $0.value == 1 }.count == 2
+                        && !stubbornState.writes.contains { $0.key == "F1Tg" }
                         && !Thread.waits.contains(3),
                      "Intel: a fan refusing manual mode rolls both back without the Apple Silicon unlock fallback")
+
+        for key in ["F0Md", "F0Tg"] {
+            let (first, firstState) = intelFresh()
+            firstState.rejectWrite = { $0.key == key && $0.value > 0 }
+            let takeover = key == "F0Md" ? ["F0Md"] : ["F0Md", "F0Tg"]
+            suite.expect(operationFails { try first.startCooling(level: 100) } && firstState.intelAutomatic
+                            && firstState.writes.filter { $0.value > 0 }.map(\.key) == takeover,
+                         "Intel: a refused \(key) stops the takeover before the second fan and restores both")
+        }
+
+        let (moved, movedState) = intelFresh()
+        _ = try? moved.readOnlySnapshot()
+        movedState.values["F0Mx"] = 5_900
+        suite.expect((try? moved.startCooling(level: 100)) != nil && movedState.values["F0Tg"] == 5_900,
+                     "Intel: full speed uses the limit reported now, not the one cached at discovery")
+        movedState.values["F0Mx"] = 6_200
+        movedState.writes.removeAll()
+        suite.expect(!moved.coolingIsIntact() && failure { try moved.holdCooling(level: 100) } == .unsafeControlState
+                        && movedState.writes.isEmpty,
+                     "Intel: a maximum that rises above the target ends control instead of holding a lower speed")
+        let (shrunk, shrunkState) = intelFresh()
+        _ = try? shrunk.readOnlySnapshot()
+        shrunkState.values["F1Mx"] = 900
+        suite.expect(failure { _ = try shrunk.startCooling(level: 100) } == .unsupported && shrunkState.writes.isEmpty,
+                     "Intel: a live limit outside the profile is refused before any write")
 
         let (rollback, rollbackState) = intelFresh()
         rollbackState.rejectWrite = { $0.key == "F1Tg" }
@@ -368,12 +394,37 @@ enum FanControlHardwareContract {
         let lower = controller.applyConfiguration(session: session, configuration: .manual(level: 20), duration: nil)
         suite.expect(!lower.succeeded && controller.isCooling && hotState.writes.isEmpty,
                      "Intel: a running session cannot be turned into a lower speed")
+        let deadline = controller.endsAt
+        let deadlineUptime = FanControlRecoveryContract.ProcessInfo.processInfo.systemUptime + 1
+        controller.endsAtUptime = deadlineUptime
+        for _ in 0..<3 {
+            let again = controller.applyConfiguration(session: session, configuration: boost, duration: 3_600)
+            controller.heartbeat(session: session) { _ in }
+            suite.expect(again.succeeded && again.snapshot.endsAt == deadline && controller.endsAt == deadline
+                            && controller.endsAtUptime == deadlineUptime && hotState.writes.isEmpty,
+                         "Intel: asking again just before the end neither moves the deadline nor writes")
+        }
         controller.endsAtUptime = FanControlRecoveryContract.ProcessInfo.processInfo.systemUptime
-        controller.watchdogTick()
+        let late = controller.applyConfiguration(session: session, configuration: boost, duration: nil)
+        suite.expect(!late.succeeded && late.localStopReason == .timeLimit,
+                     "Intel: asking again after the deadline ends the session instead of renewing it")
         suite.expect(!controller.isCooling && controller.lastStopReason == .timeLimit && hotState.intelAutomatic
                         && !controller.ownership.marker
                         && hotState.writes.allSatisfy { $0.key.hasSuffix("Md") && $0.value == 0 },
                      "Intel: when the time is up both fans return to the system")
+
+        for (state, stops) in [(Foundation.ProcessInfo.ThermalState.serious, false), (.critical, true)] {
+            let (rising, risingState) = intelFresh { state in
+                state.readValue = following(state) { key, value in key.hasSuffix("Ac") ? 2_500 : value }
+            }
+            let risingController = intelController(rising)
+            _ = risingController.applyConfiguration(session: session, configuration: boost, duration: nil)
+            FanControlRecoveryContract.ProcessInfo.processInfo.thermalState = state
+            risingController.watchdogTick()
+            FanControlRecoveryContract.ProcessInfo.processInfo.thermalState = .nominal
+            suite.expect(risingController.isCooling == !stops && risingState.intelAutomatic == stops,
+                         "Intel: before the fans prove full speed only a critical thermal state ends the session")
+        }
 
         let (quit, quitState) = intelFresh()
         let quitController = intelController(quit)
@@ -427,6 +478,7 @@ enum FanControlHardwareContract {
         override func coolingIsIntact() -> Bool { hardware.coolingIsIntact() }
         override func holdCooling(level: Int) throws { try hardware.holdCooling(level: level) }
         override func restoreAutomatic() -> Bool { hardware.restoreAutomatic() }
+        override func fullSpeedConfirmed() -> Bool { hardware.fullSpeedConfirmed() }
         override func validateAutomaticControl() throws { try hardware.validateAutomaticControl() }
         override func startCooling(level: Int) throws -> [FanControlFanReading] {
             try hardware.startCooling(level: level)
