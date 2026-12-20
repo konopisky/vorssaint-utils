@@ -19,6 +19,16 @@ enum FanControlIdentifiers {
     /// Present while the helper holds the fans or still owes them back.
     static let sessionMarkerPath = "/var/run/vorssaint-fan-control.active"
 
+    /// Only a build without Developer ID may replace a helper it cannot
+    /// reserve. Official releases always need the helper's own reservation.
+    static var allowsUnreservedRepair: Bool {
+        #if VORSSAINT_DEVELOPMENT || VORSSAINT_LOCAL_SIGNING
+        return true
+        #else
+        return false
+        #endif
+    }
+
     static var appCodeRequirement: String { peerRequirement(identifier: appBundleID) }
     static var helperCodeRequirement: String { peerRequirement(identifier: helperID) }
 

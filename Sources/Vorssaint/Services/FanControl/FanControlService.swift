@@ -45,6 +45,7 @@ final class FanControlService: ObservableObject {
     private var requestStartedAt: TimeInterval = 0
     /// Long enough for a first launch that macOS still has to assess.
     private static let readTimeout: TimeInterval = 15
+    private static let allowsUnreservedRepair = FanControlIdentifiers.allowsUnreservedRepair
     private var observingWorkspace = false
     private var resumeAttempt: DispatchWorkItem?
     private var resumeFailures = 0
@@ -864,14 +865,15 @@ final class FanControlService: ObservableObject {
     /// Whether the card may offer to register the helper again. Silence alone
     /// does not say why the helper is missing, so only the user starts it.
     var canRepairHelper: Bool {
-        helperIsSilent && error == .helperUnavailable && accessState == .enabled
+        Self.allowsUnreservedRepair && helperIsSilent && error == .helperUnavailable && accessState == .enabled
             && AppFeature.fanControl.isAvailable && !snapshot.isCooling && !hadActiveControl
             && !awaitingSystemControl && !checkingUnregister
             && !UserDefaults.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded)
     }
 
-    /// Registers the helper again at the user's request. A helper that does not
-    /// run cannot be reserved, so its absence and automatic fans are verified.
+    /// Maintenance for locally signed builds, at the user's request. A helper
+    /// that does not run cannot be reserved. Its absence and automatic fans are
+    /// verified instead, which still leaves a moment before it is unregistered.
     func repairHelper() {
         guard canRepairHelper, !isWorking else { return }
         let generation = beginRequest(.replaceRegistration)
@@ -928,27 +930,22 @@ final class FanControlService: ObservableObject {
     }
 
     /// Confirms without the helper that nobody can be holding the fans: no
-    /// helper process, no session marker and every fan in automatic mode.
+    /// helper, no other copy of the app to ask it for control, no session
+    /// marker and every fan in automatic mode. Anything unreadable refuses.
     private func confirmHelperIsAbsent(_ completion: @escaping (Bool) -> Void) {
         probeQueue.async {
             if self.probeHardware == nil { self.probeHardware = FanControlHardware() }
             let fans = (try? self.probeHardware?.readOnlySnapshot())?.fans ?? []
             var info = stat()
+            let client = Bundle.main.executableURL?.lastPathComponent ?? ""
+            let entries = FanControlProcessPresence.systemEntries()
             let confirmed = !fans.isEmpty && !fans.contains(where: \.isManuallyControlled)
                 && lstat(FanControlIdentifiers.sessionMarkerPath, &info) != 0 && errno == ENOENT
-                && Self.helperProcessIsAbsent()
+                && [client, FanControlIdentifiers.helperID].allSatisfy {
+                    FanControlProcessPresence.of($0, in: entries, ownPID: getpid(),
+                                                 path: FanControlProcessPresence.systemPath) == .absent
+                }
             DispatchQueue.main.async { completion(confirmed) }
-        }
-    }
-
-    private static func helperProcessIsAbsent() -> Bool {
-        var pids = [pid_t](repeating: 0, count: Int(max(proc_listallpids(nil, 0), 0)) + 64)
-        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
-        guard count > 0 else { return false }
-        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        return !pids.prefix(Int(count)).contains { pid in
-            proc_pidpath(pid, &path, UInt32(path.count)) > 0
-                && (String(cString: path) as NSString).lastPathComponent == FanControlIdentifiers.helperID
         }
     }
 

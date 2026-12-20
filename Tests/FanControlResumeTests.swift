@@ -175,6 +175,7 @@ enum FanControlResumeContract {
         var registrationAttemptedVersion: String?
         var requestStartedAt: TimeInterval = 0
         static let readTimeout: TimeInterval = 15
+        static var allowsUnreservedRepair = true
         var helperIsSilent = false
         /// The absence check answers later, so tests can act in between.
         var heldAbsenceCheck: ((Bool) -> Void)?
@@ -224,6 +225,7 @@ enum FanControlResumeContract {
                    recovery: Bool = false) {
             Environment.available = true
             Service.platform = .appleSilicon
+            Service.allowsUnreservedRepair = true
             Service.appService.unregisterCalls = 0
             Service.appService.registerCalls = 0
             Service.appService.unregisterAttempts = 0
@@ -840,6 +842,7 @@ enum FanControlResumeContract {
             reset(stored: nil)
             checkSilentHelper(suite, silence)
         }
+        checkProcessPresence(suite)
         for panelOpen in [false, true] {
             reset(resume: panelOpen, stored: nil)
             MainActor.assumeIsolated { checkCardFeedback(suite, scenario: .sensorStop(panelOpen: panelOpen)) }
@@ -1580,6 +1583,40 @@ enum FanControlResumeContract {
                      "the recorded version and access state reflect the actual registration outcome (\(outcome))")
     }
 
+    private static func checkProcessPresence(_ suite: TestSuite) {
+        typealias Presence = FanControlProcessPresence
+        let helper = "com.vorssaint.utils.fan-control", cut = "com.vorssaint.ut"
+        let path = "/Applications/Vorssaint.app/Contents/Library/LaunchServices/" + helper
+        let base = [Presence.Entry(pid: 1, name: "launchd"), .init(pid: 50, name: "Vorssaint")]
+        func presence(_ extra: [Presence.Entry], of name: String = helper, paths: [pid_t: String] = [:]) -> Presence {
+            Presence.of(name, in: base + extra, ownPID: 50) { paths[$0] }
+        }
+        suite.expect(presence([.init(pid: 7, name: cut)], paths: [7: path]) == .running,
+                     "a helper is found behind its cut kernel name")
+        suite.expect(presence([.init(pid: 7, name: cut)]) == .unverifiable
+                        && presence([.init(pid: 7, name: "")]) == .unverifiable
+                        && presence([.init(pid: 7, name: cut), .init(pid: 8, name: cut)], paths: [8: path]) == .running,
+                     "a possible helper whose path cannot be read is never reported absent")
+        suite.expect(presence([.init(pid: 7, name: "smd")]) == .absent
+                        && presence([.init(pid: 7, name: cut)], paths: [7: "/x/com.vorssaint.utils.dev.fan-control"]) == .absent,
+                     "an unreadable unrelated process or another variant's helper does not block the repair")
+        suite.expect(Presence.of(helper, in: nil, ownPID: 50) { _ in nil } == .unverifiable
+                        && Presence.of(helper, in: [], ownPID: 50) { _ in nil } == .unverifiable
+                        && Presence.of(helper, in: [base[1]], ownPID: 50) { _ in nil } == .unverifiable
+                        && Presence.of(helper, in: [base[0]], ownPID: 50) { _ in nil } == .unverifiable,
+                     "an incomplete process list proves nothing")
+        suite.expect(presence([], of: "Vorssaint") == .absent
+                        && presence([.init(pid: 60, name: "Vorssaint")], of: "Vorssaint",
+                                    paths: [60: "/Applications/Vorssaint.app/Contents/MacOS/Vorssaint"]) == .running,
+                     "another copy of the app counts as a possible client, this one does not")
+        // The real snapshot: root processes are listed and readable, this one is in it.
+        let entries = Presence.systemEntries()
+        suite.expect(Presence.of("launchd", in: entries, ownPID: getpid(), path: Presence.systemPath) == .running
+                        && Presence.of("vorssaint-no-such-process", in: entries, ownPID: getpid(),
+                                       path: Presence.systemPath) == .absent,
+                     "the system's process list proves both presence and absence")
+    }
+
     private enum Silence: CaseIterable {
         case repaired, notAbsent, takenOver, registerFailed, disabled, lateReply, recovering, cooling
     }
@@ -1638,6 +1675,11 @@ enum FanControlResumeContract {
             suite.expect(client.proxy.statusReads > reads, "recovery asks again after a silent read (\(silence))")
             return
         }
+        Service.allowsUnreservedRepair = false
+        client.repairHelper()
+        suite.expect(!client.canRepairHelper && client.heldAbsenceCheck == nil,
+                     "an official build never replaces a helper it cannot reserve (\(silence))")
+        Service.allowsUnreservedRepair = true
         suite.expect(client.canRepairHelper, "a silent helper with idle fans can be repaired (\(silence))")
         client.repairHelper()
         client.repairHelper()

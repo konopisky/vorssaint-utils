@@ -126,6 +126,56 @@ enum FanControlStopReason: String, Codable, Equatable, Sendable {
     case recovery
 }
 
+/// Whether an executable runs, judged from one complete process list. What
+/// cannot be read about a possible match is never taken for its absence.
+enum FanControlProcessPresence: Equatable {
+    case running, absent, unverifiable
+
+    struct Entry {
+        let pid: pid_t
+        /// The kernel's name, readable for every process but cut to 16 bytes.
+        let name: String
+    }
+
+    static func of(_ executable: String, in entries: [Entry]?, ownPID: pid_t,
+                   path: (pid_t) -> String?) -> FanControlProcessPresence {
+        guard !executable.isEmpty, let entries, entries.contains(where: { $0.pid == 1 }),
+              entries.contains(where: { $0.pid == ownPID }) else { return .unverifiable }
+        var result = FanControlProcessPresence.absent
+        for entry in entries where entry.pid != ownPID {
+            let mayMatch = entry.name.isEmpty || entry.name == executable
+                || (entry.name.utf8.count >= 15 && executable.hasPrefix(entry.name))
+            guard mayMatch else { continue }
+            guard let path = path(entry.pid) else { result = .unverifiable; continue }
+            if (path as NSString).lastPathComponent == executable { return .running }
+        }
+        return result
+    }
+
+    /// Every process in one kernel snapshot, or nil when it did not fit.
+    static func systemEntries() -> [Entry]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var processes = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 128)
+        size = processes.count * stride
+        guard sysctl(&mib, 3, &processes, &size, nil, 0) == 0, size.isMultiple(of: stride),
+              size / stride < processes.count else { return nil }
+        return processes.prefix(size / stride).map { process in
+            let name = withUnsafeBytes(of: process.kp_proc.p_comm) { bytes in
+                String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            return Entry(pid: process.kp_proc.p_pid, name: name)
+        }
+    }
+
+    static func systemPath(_ pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : nil
+    }
+}
+
 enum FanControlErrorCode: String, Codable, Equatable, Error, Sendable {
     case noFans
     case unsupportedHardware
