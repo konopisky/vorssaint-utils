@@ -257,7 +257,8 @@ struct MonitorSettings: View {
         let fanStrings = FeatureStrings.fanControl(l10n.language)
         return SettingsCard {
             SettingsRow(symbol: "fanblades.fill", title: fanStrings.title, badge: l10n.s.betaBadge,
-                        caption: fanStrings.settingsCaption) {
+                        caption: FanControlPlatform.current == .intel
+                            ? FeatureStrings.fanBoost(l10n.language).caption : fanStrings.settingsCaption) {
                 Toggle(fanStrings.showInPanel, isOn: $showFanControl).labelsHidden()
             }
             Text(l10n.s.betaFeatureWarning)

@@ -251,6 +251,11 @@ private final class FanControlController {
             ownership.release()
             return .failure(.unsupportedHardware)
         }
+        guard FanControlPolicy.accepts(configuration, platform: control.platform) else {
+            ownership.release()
+            return .failure(.unsupportedHardware)
+        }
+        let duration = FanControlPolicy.sessionDuration(requested: duration, platform: control.platform)
 
         do {
             try control.validateAutomaticControl()
@@ -263,12 +268,6 @@ private final class FanControlController {
         } catch {
             ownership.release()
             return .failure(.unsupportedHardware)
-        }
-        // A Mac already too hot, or missing a sensor its safety depends on,
-        // stays with the system: nothing has been written yet.
-        if control.safetyStopReason() != nil {
-            ownership.release()
-            return .failure(.controlFailed, retryableApply: true)
         }
         guard ownership.createMarker() else {
             ownership.release()
@@ -315,14 +314,12 @@ private final class FanControlController {
     private func updateActiveConfiguration(_ configuration: FanControlConfiguration,
                                            duration: TimeInterval?) -> FanControlResponse {
         if hardware == nil { hardware = FanControlHardware() }
-        if let reason = hardware?.safetyStopReason() {
-            _ = performRestore(reason: reason)
-            return .failure(.controlFailed, snapshot: currentSnapshot(), localStopReason: reason)
-        }
         guard let hardware,
+              FanControlPolicy.accepts(configuration, platform: hardware.platform),
               let level = requestedLevel(for: configuration, hardware: hardware) else {
             return .failure(.controlFailed, snapshot: currentSnapshot())
         }
+        let duration = FanControlPolicy.sessionDuration(requested: duration, platform: hardware.platform)
         do {
             _ = try hardware.updateCooling(level: level)
             activeConfiguration = configuration
@@ -447,12 +444,6 @@ private final class FanControlController {
             stopWatchdogIfIdle()
             return
         }
-        // Intel temperature ceilings and required sensors hold in every mode,
-        // not only while a curve reads them.
-        if let reason = hardware?.safetyStopReason() {
-            _ = performRestore(reason: reason)
-            return
-        }
         var level = coolingLevel
         if let configuration = activeConfiguration, configuration.mode == .curve {
             if let hardware, let requested = requestedLevel(for: configuration, hardware: hardware,
@@ -514,13 +505,16 @@ private final class FanControlController {
         } else {
             deadlineNow = Date()
         }
+        // An Intel session already runs the fans at their maximum. Ending it
+        // because the Mac is hot could only slow them down.
+        let thermalState = hardware?.platform == .intel ? .nominal : ProcessInfo.processInfo.thermalState
         return FanControlPolicy.restoreReason(
             now: deadlineNow,
             endsAt: endsAt,
             heartbeatAge: max(0, nowUptime - lastHeartbeatUptime),
             verificationFailures: verificationFailures,
             temperatureFailures: temperatureFailures,
-            thermalState: ProcessInfo.processInfo.thermalState
+            thermalState: thermalState
         )
     }
 

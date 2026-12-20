@@ -501,6 +501,18 @@ enum FanControlResumeContract {
                          "duplicate idle reports preserve the global reason without attributing it or scheduling a retry")
         }
         reset()
+        var timed = active
+        timed.endsAt = Date().addingTimeInterval(60)
+        service.statusResponse = .success(timed)
+        service.applyConfiguration(manual)
+        var expired = FanControlSnapshot.empty
+        expired.stopReason = .timeLimit
+        service.statusResponse = .success(expired)
+        service.poll()
+        suite.expect(service.proxy.heartbeats == 1 && service.interruption == nil && service.interruptedStop == nil
+                        && !defaults.bool(forKey: DefaultsKey.fanControlRecoveryNeeded) && storedResume == nil,
+                     "a session with a deadline that runs its full time ends without an interruption notice")
+        reset()
         service.resumeDidFail(.failure(.controlFailed, localStopReason: .hardwareChanged))
         suite.expect(service.interruption == .resumeFailed && service.scheduledResumes.isEmpty,
                      "a refused application that lost hardware ownership leaves control with the system")
@@ -796,7 +808,7 @@ enum FanControlResumeContract {
             reset(resume: panelOpen, stored: nil)
             MainActor.assumeIsolated { checkCardFeedback(suite, scenario: .sensorStop(panelOpen: panelOpen)) }
         }
-        for scenario: CardScenario in [.applyAvailability(.manual), .applyAvailability(.curve),
+        for scenario: CardScenario in [.fullSpeed, .applyAvailability(.manual), .applyAvailability(.curve),
                                        .otherClientStop(.heartbeat), .otherClientStop(.sleep), .otherClientStop(.otherOwnerActive),
                                        .activeConnectionLost(statusInFlight: false), .activeConnectionLost(statusInFlight: true),
                                        .failedFirstApply, .acceptedApplyReplyLost(sleepDuringApply: false),
@@ -844,7 +856,7 @@ enum FanControlResumeContract {
     private enum FirstObservation { case heartbeat, sleep, otherOwnerActive }
     private enum CardScenario {
         case sensorStop(panelOpen: Bool), failedFirstApply, acceptedApplyReplyLost(sleepDuringApply: Bool), confirm(Confirmation)
-        case activeConnectionLost(statusInFlight: Bool), applyAvailability(FanControlMode), otherClientStop(FirstObservation)
+        case activeConnectionLost(statusInFlight: Bool), applyAvailability(FanControlMode), otherClientStop(FirstObservation), fullSpeed
     }
 
     @MainActor private static func checkCardFeedback(_ suite: TestSuite, scenario: CardScenario) {
@@ -876,7 +888,8 @@ enum FanControlResumeContract {
                 set: { defaults.set($0, forKey: DefaultsKey.fanControlMode) }
             )).modeBinding
         }
-        func renderCard(apply: ((FanControlConfiguration) -> Void)? = nil) -> NSHostingView<FanControlCardContent> {
+        func renderCard(boost: FanBoostFeatureStrings? = nil, stop: (() -> Void)? = nil,
+                        apply: ((FanControlConfiguration) -> Void)? = nil) -> NSHostingView<FanControlCardContent> {
             let card = FanControlCardContent(
                 strings: strings, betaLabel: "Beta", snapshot: service.snapshot, fallbackFanSpeeds: [],
                 accessState: service.accessState, error: service.error, isWorking: service.isWorking,
@@ -885,7 +898,7 @@ enum FanControlResumeContract {
                 curves: .constant([FanControlConfiguration.defaultCurve]),
                 resume: .constant(defaults.bool(forKey: DefaultsKey.fanControlResume)),
                 temperatureUnit: .celsius, authorize: {}, applyConfiguration: apply ?? service.applyConfiguration,
-                stopCooling: service.returnToSystem
+                stopCooling: stop ?? service.returnToSystem, boost: boost
             )
             let host: NSHostingView<FanControlCardContent>
             if let mounted = window.contentView as? NSHostingView<FanControlCardContent> {
@@ -963,6 +976,45 @@ enum FanControlResumeContract {
             service.isWorking = false
             service.snapshot.temperatures = []
             expectApply(enabled: manual, "without a curve sensor")
+            return
+        case .fullSpeed:
+            // A stored mode must not bring the Apple Silicon controls back.
+            mode.wrappedValue = .curve
+            defaults.set(true, forKey: DefaultsKey.fanControlResume)
+            let boost = FanBoostFeatureStrings.enUS
+            let controller = FanControlRecoveryContract.Controller()
+            _ = controller.performRestore(reason: nil)
+            service.applyStatus(controller.statusResponse())
+            var applications: [FanControlConfiguration] = []
+            let idle = renderCard(boost: boost, apply: { applications.append($0) })
+            let idleTexts = texts(idle).map(\.text)
+            suite.expect(idleTexts.contains(strings.systemControl) && idleTexts.contains(boost.caption)
+                            && !idleTexts.contains(strings.resumeAfterRestart) && !idleTexts.contains(strings.safetyCaption)
+                            && button(labeled: strings.applyCurve, in: idle) == nil
+                            && button(labeled: strings.applyManual, in: idle) == nil,
+                         "the full-speed card hides modes, curves and resume: \(idleTexts)")
+            _ = button(labeled: boost.start, in: idle)?.accessibilityPerformPress?()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            suite.expect(applications == [.manual(level: FanControlPolicy.maximumCoolingLevel)],
+                         "its one button asks for full speed: \(applications)")
+
+            service.snapshot.isCooling = true
+            service.snapshot.endsAt = Date().addingTimeInterval(FanControlPolicy.coolingDuration)
+            var stops = 0
+            let running = renderCard(boost: boost, stop: { stops += 1 })
+            let status = texts(running).first { $0.id == "fanControl.status" }?.text ?? ""
+            _ = button(labeled: strings.returnToSystem, in: running)?.accessibilityPerformPress?()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            suite.expect(status.hasPrefix(boost.running) && status != boost.running && stops == 1
+                            && button(labeled: boost.start, in: running) == nil,
+                         "a running session shows the time left and can be ended early: \(status)")
+
+            service.snapshot.isCooling = false
+            service.snapshot.endsAt = nil
+            service.snapshot.stopReason = .timeLimit
+            let finished = texts(renderCard(boost: boost)).map(\.text)
+            suite.expect(!finished.contains(strings.controlStopped) && !finished.contains(strings.safetyStopped),
+                         "running out its time leaves no warning on the card")
             return
         case .otherClientStop(let observation):
             checkOtherClientStop(suite, observation: observation, expect: expectFeedback)

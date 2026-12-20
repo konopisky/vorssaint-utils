@@ -584,7 +584,10 @@ final class FanControlService: ObservableObject {
             // Even on the same connection, an idle heartbeat returns global
             // status. Another client may have started and stopped between reads.
             if response.succeeded {
-                recordInterruption(nil)
+                // A session with a deadline that ran its full time was not interrupted.
+                if snapshot.endsAt == nil || response.snapshot.stopReason != .timeLimit {
+                    recordInterruption(nil)
+                }
             } else {
                 observeFailedHandoff(nil)
             }

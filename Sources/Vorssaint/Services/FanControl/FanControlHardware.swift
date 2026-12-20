@@ -18,8 +18,9 @@ enum FanControlHardwareError: Error {
 ///
 /// On Intel the same writes (F<n>Md = 1 with F<n>Tg, back to F<n>Md = 0) are
 /// offered only on a model in `FanControlPolicy.intelProfiles` whose live
-/// keys, types and limits still match it. Every other Intel Mac is
-/// telemetry-only. The Apple Silicon unlock fallback (`Ftst`, a protective
+/// keys, types and limits still match it, and only at the fans' maximum: one
+/// write per fan at the start, then nothing but the way back to automatic.
+/// Every other Intel Mac is telemetry-only. The Apple Silicon unlock fallback (`Ftst`, a protective
 /// maximum target) is never used on Intel: if manual mode does not stick the
 /// fans go straight back to the system.
 final class FanControlHardware {
@@ -52,12 +53,9 @@ final class FanControlHardware {
     private var activeTargets: [Double] = []
     private var temperatureKeys: TemperatureKeys?
     private let temperaturePlatform = TemperatureSensorSelector.currentPlatform()
-    private let platform: FanControlPlatform
+    let platform: FanControlPlatform
     private let intelProfiles: [IntelFanControlProfile]
     private var intelProfile: IntelFanControlProfile?
-    /// The targets the system had set when the session started; Intel
-    /// control never asks for less.
-    private var intelSystemTargets: [Double] = []
     private var targetsSetAt: TimeInterval = 0
 
     init?(platform: FanControlPlatform = .current,
@@ -102,21 +100,12 @@ final class FanControlHardware {
     func startCooling(level: Int) throws -> [FanControlFanReading] {
         let fans = try discoverControlledFans()
         try requireIntelWrites()
+        try requireIntelMaximum(level)
         guard try fans.allSatisfy({ try FanControlPolicy.isAutomaticMode(modeValue($0.mode), platform: platform) }) else {
             throw FanControlHardwareError.alreadyControlled
         }
         if let forceTest = forceTestKey(), try byteValue(forceTest) != 0 {
             throw FanControlHardwareError.alreadyControlled
-        }
-        if platform == .intel {
-            // Read under system control, before the first write.
-            intelSystemTargets = try fans.map { fan in
-                guard let target = client.readValue(fan.target),
-                      FanControlPolicy.validReading(target) else {
-                    throw FanControlHardwareError.operationFailed
-                }
-                return target
-            }
         }
 
         let targets = try coolingTargets(for: fans, level: level)
@@ -194,10 +183,13 @@ final class FanControlHardware {
         guard let fans = try? discoverControlledFans() else {
             throw FanControlHardwareError.unsafeControlState
         }
-        // On Intel a fan the firmware took back, or one that does not reach
-        // its target, is released with the rest: never forced manual again.
-        if platform == .intel, !intelControlIntact(fans) {
-            throw FanControlHardwareError.unsafeControlState
+        // An Intel session has one level, written once at the start. Holding it
+        // only checks: a fan the firmware took back, or one that does not reach
+        // its target, is released with the rest and never forced manual again.
+        if platform == .intel {
+            try requireIntelMaximum(level)
+            guard intelControlIntact(fans) else { throw FanControlHardwareError.unsafeControlState }
+            return
         }
         let targets = (try? coolingTargets(for: fans, level: level)) ?? []
         guard targets.count == fans.count,
@@ -287,14 +279,6 @@ final class FanControlHardware {
         return verifyCooling(fans, targets: activeTargets)
     }
 
-    /// Why Intel control must end now, checked before the first write and on
-    /// every watchdog tick in manual and curve mode. Apple Silicon keeps its
-    /// existing policy and never stops here.
-    func safetyStopReason() -> FanControlStopReason? {
-        guard platform == .intel else { return nil }
-        return FanControlPolicy.intelSafetyStop(readTemperatures().readings)
-    }
-
     private func requireIntelWrites() throws {
         guard platform == .intel else { return }
         guard intelProfile?.writesAccepted == true else {
@@ -302,8 +286,14 @@ final class FanControlHardware {
         }
     }
 
+    private func requireIntelMaximum(_ level: Int) throws {
+        guard platform != .intel || level == FanControlPolicy.maximumCoolingLevel else {
+            throw FanControlHardwareError.unsupported
+        }
+    }
+
     private func coolingTargets(for fans: [Fan], level: Int) throws -> [Double] {
-        try fans.enumerated().map { offset, fan -> Double in
+        try fans.map { fan -> Double in
             guard let target = FanControlPolicy.coolingTargetRPM(
                     minimum: fan.minimumRPM,
                     maximum: fan.maximumRPM,
@@ -311,13 +301,7 @@ final class FanControlHardware {
                   ) else {
                 throw FanControlHardwareError.operationFailed
             }
-            guard platform == .intel else { return target }
-            guard offset < intelSystemTargets.count else {
-                throw FanControlHardwareError.operationFailed
-            }
-            return FanControlPolicy.intelCoolingTarget(levelTarget: target,
-                                                       systemTarget: intelSystemTargets[offset],
-                                                       maximum: fan.maximumRPM)
+            return target
         }
     }
 
