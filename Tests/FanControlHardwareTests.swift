@@ -209,15 +209,21 @@ enum FanControlHardwareContract {
         suite.expect(hardware.restoreAutomatic() && state.intelAutomatic,
                      "Intel: restoring writes automatic mode back to both fans and verifies it")
 
-        // The shipped profile reads in full but writes nothing until accepted.
-        let (_, gatedState) = intelFresh()
-        let shipped = FanControlHardware(platform: .intel)!
-        suite.expect(FanControlPolicy.intelProfiles.allSatisfy { !$0.writesAccepted }
-                        && (try? shipped.readOnlySnapshot())?.fans.count == 2
-                        && failure { try shipped.validateAutomaticControl() } == .unsupported
-                        && failure { _ = try shipped.startCooling(level: 100) } == .unsupported
+        // A profile that no supervised test accepted reads in full but writes nothing.
+        let (gated, gatedState) = intelFresh(writesAccepted: false)
+        suite.expect((try? gated.readOnlySnapshot())?.fans.count == 2
+                        && failure { try gated.validateAutomaticControl() } == .unsupported
+                        && failure { _ = try gated.startCooling(level: 100) } == .unsupported
                         && gatedState.writes.isEmpty,
-                     "Intel: until a supervised test accepts the profile, the helper reads but never writes")
+                     "Intel: until a supervised test accepts a profile, the helper reads but never writes")
+        let (_, shippedState) = intelFresh()
+        let shipped = FanControlHardware(platform: .intel)!
+        suite.expect(FanControlPolicy.intelProfiles.filter(\.writesAccepted).map(\.modelIdentifier) == ["MacBookPro16,1"]
+                        && (try? shipped.startCooling(level: 100)) != nil
+                        && shippedState.values["F0Tg"] == shippedState.values["F0Mx"]
+                        && shippedState.values["F1Tg"] == shippedState.values["F1Mx"]
+                        && shipped.restoreAutomatic() && shippedState.intelAutomatic,
+                     "Intel: only the MacBookPro16,1 profile ships open, and its session ends back in automatic mode")
 
         let (stubborn, stubbornState) = intelFresh()
         stubbornState.rejectWrite = { $0.key == "F1Md" && $0.value == 1 }

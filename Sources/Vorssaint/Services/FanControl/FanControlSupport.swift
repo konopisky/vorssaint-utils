@@ -290,7 +290,7 @@ enum FanControlPolicy {
     static let intelProfiles: [IntelFanControlProfile] = [
         IntelFanControlProfile(modelIdentifier: "MacBookPro16,1", fanCount: 2,
                                minimumRPM: 1_000...2_500, maximumRPM: 4_500...6_500,
-                               writesAccepted: false),
+                               writesAccepted: true),
     ]
 
     static func intelProfile(modelIdentifier: String?) -> IntelFanControlProfile? {
