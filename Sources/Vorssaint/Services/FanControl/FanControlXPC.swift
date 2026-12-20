@@ -16,6 +16,8 @@ enum FanControlIdentifiers {
 
     static let helperID = "\(appBundleID).fan-control"
     static let plistName = "\(helperID).plist"
+    /// Present while the helper holds the fans or still owes them back.
+    static let sessionMarkerPath = "/var/run/vorssaint-fan-control.active"
 
     static var appCodeRequirement: String { peerRequirement(identifier: appBundleID) }
     static var helperCodeRequirement: String { peerRequirement(identifier: helperID) }

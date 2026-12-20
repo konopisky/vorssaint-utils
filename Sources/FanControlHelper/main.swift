@@ -9,7 +9,7 @@ private let log = Logger(subsystem: FanControlIdentifiers.helperID, category: "F
 
 private final class FanControlOwnership {
     private let lockPath = "/var/run/vorssaint-fan-control.lock"
-    private let markerPath = "/var/run/vorssaint-fan-control.active"
+    private let markerPath = FanControlIdentifiers.sessionMarkerPath
     private var lockFile: Int32 = -1
 
     var isHeld: Bool { lockFile >= 0 }

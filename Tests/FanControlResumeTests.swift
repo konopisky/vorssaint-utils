@@ -170,6 +170,10 @@ enum FanControlResumeContract {
         var recoveryPollInterval = 2
         var checkingUnregister = false
         var registrationAttemptedVersion: String?
+        var unansweredTicks = 0
+        static let unansweredTickLimit = 15
+        var systemControlConfirmed = true
+        func confirmSystemControl(_ completion: @escaping (Bool) -> Void) { completion(systemControlConfirmed) }
         var requestGeneration = 0
         var requestInFlight: FanControlRequest?
         var panelIsVisible = false
@@ -826,6 +830,10 @@ enum FanControlResumeContract {
         for outcome in [SwapOutcome.success, .unregisterFailed, .registerFailed, .panelClosed, .featureDisabled, .reenabled] {
             reset(stored: nil)
             checkIdleSwap(suite, outcome: outcome)
+        }
+        for silence in [Silence.idle, .marked, .recovery, .attempted, .lateReply, .registerFailed] {
+            reset(stored: nil)
+            checkSilentHelper(suite, silence)
         }
         for panelOpen in [false, true] {
             reset(resume: panelOpen, stored: nil)
@@ -1564,6 +1572,49 @@ enum FanControlResumeContract {
                         && (outcome != .unregisterFailed || recorded == "previous")
                         && client.accessState == (registered || outcome == .unregisterFailed ? .enabled : .notRegistered),
                      "the recorded version and access state reflect the actual registration outcome (\(outcome))")
+    }
+
+    private enum Silence { case idle, marked, recovery, attempted, lateReply, registerFailed }
+
+    /// A helper that macOS refuses to launch: status gets no reply and no error.
+    private static func checkSilentHelper(_ suite: TestSuite, _ silence: Silence) {
+        let helper = idleHelper()
+        let client = Service.shared
+        let registration = Service.appService
+        let key = DefaultsKey.fanControlHelperVersion
+        UserDefaults.standard.removeObject(forKey: key)
+        connect(client, to: helper, session: UUID())
+        client.proxy.holdNextStatus = true
+        client.systemControlConfirmed = silence != .marked
+        registration.registerFails = silence == .registerFailed
+        if silence == .attempted { client.registrationAttemptedVersion = Service.helperVersion }
+        client.panelDidAppear()
+        for _ in 1..<Service.unansweredTickLimit { client.poll() }
+        suite.expect(registration.unregisterAttempts == 0 && client.requestInFlight == .read && client.error == nil,
+                     "a slow helper keeps its registration until the limit (\(silence))")
+        if silence == .lateReply {
+            client.proxy.heldStatus?()
+            client.proxy.heldStatus = nil
+        }
+        if silence == .recovery { UserDefaults.standard.set(true, forKey: DefaultsKey.fanControlRecoveryNeeded) }
+        client.poll()
+        deliverRegistrationCallbacks()
+        let replaces = silence == .idle || silence == .registerFailed
+        suite.expect(registration.unregisterAttempts == (replaces ? 1 : 0)
+                        && registration.registerAttempts == (replaces ? 1 : 0)
+                        && helper.hardware?.restores == 0 && helper.hardware?.updates.isEmpty == true && !client.isWorking,
+                     "only a silent helper with the fans verifiably automatic is registered again (\(silence))")
+        switch silence {
+        case .idle:
+            suite.expect(client.proxy.statusReads == 2 && client.error == nil
+                            && UserDefaults.standard.string(forKey: key) == Service.helperVersion,
+                         "the renewed helper answers and its version is recorded")
+        case .lateReply:
+            suite.expect(client.error == nil, "a reply before the limit counts as a working helper")
+        default:
+            suite.expect(client.error == .helperUnavailable && client.requestInFlight == nil,
+                         "a helper that stays silent is reported instead of waited for (\(silence))")
+        }
     }
 
     private static func checkDisableWithOtherOwner(_ suite: TestSuite, legacy: Bool) {
