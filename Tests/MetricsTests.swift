@@ -136,7 +136,9 @@ struct MetricsTests {
                 RecorderZoomAimingTests.run(suite)
                 RecorderExportSpeedTests.run(suite)
                 RecorderExportEncoderTests.run(suite)
+                RecorderExportPresetTests.run(suite)
                 RecorderCaptureRateTests.run(suite)
+                RecorderExportEndingTests.run(suite)
                 RecorderExportControlsTests.run(suite)
                 RecorderExportRenderingTests.run(suite)
                 RecorderFastGIFExportTests.run(suite)
@@ -161,6 +163,7 @@ struct MetricsTests {
             ("agents", { NotchAgentTests.run(suite) }),
             ("features", {
                 FeatureCatalogTests.run(suite)
+                PermissionScopeTests.run(suite)
                 MenuPanelSectionGateContract.run(suite)
                 StartupGatingTests.run(suite)
             }),
@@ -204,6 +207,7 @@ struct MetricsTests {
             }),
             ("storage", {
                 RecentCaptureStoreTests.run(suite)
+                RecorderDiskSpaceTests.run(suite)
                 RecorderPresetImageStoreTests.run(suite)
                 StorageFeatureTests.run(suite)
                 ScratchpadStoreContractTests.run(suite)

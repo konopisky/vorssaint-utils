@@ -18,11 +18,13 @@ extension FeatureStrings {
     static func memoryPressure(_ language: AppLanguage) -> MemoryPressureFeatureStrings {
         switch language {
         case .enUS: return .enUS
+        case .nl: return .nl
         case .ptBR: return .ptBR
         case .tr: return .tr
         case .ru: return .ru
         case .es: return .es
         case .sk: return .sk
+        case .cs: return .cs
         case .de: return .de
         case .fr: return .fr
         case .it: return .it
@@ -31,6 +33,7 @@ extension FeatureStrings {
         case .uk: return .uk
         case .zhHans: return .zhHans
         case .zhTW, .zhHK: return .zhTW
+        case .ca: return .ca
         }
     }
 }
@@ -50,4 +53,7 @@ extension MemoryPressureFeatureStrings {
     static let uk = MemoryPressureFeatureStrings(menuBarShows: "У рядку меню", usage: "Зайнятість", pressure: "Тиск")
     static let zhHans = MemoryPressureFeatureStrings(menuBarShows: "菜单栏显示", usage: "使用率", pressure: "内存压力")
     static let zhTW = MemoryPressureFeatureStrings(menuBarShows: "選單列顯示", usage: "使用率", pressure: "記憶體壓力")
+    static let cs = MemoryPressureFeatureStrings(menuBarShows: "V řádku nabídek", usage: "Využití", pressure: "Zatížení")
+    static let nl = MemoryPressureFeatureStrings(menuBarShows: "Menubalk toont", usage: "Gebruik", pressure: "Druk")
+    static let ca = MemoryPressureFeatureStrings(menuBarShows: "La barra de menús mostra", usage: "Ús", pressure: "Pressió")
 }

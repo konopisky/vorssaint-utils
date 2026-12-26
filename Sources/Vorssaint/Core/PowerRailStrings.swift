@@ -20,11 +20,13 @@ extension FeatureStrings {
     static func powerRails(_ language: AppLanguage) -> PowerRailFeatureStrings {
         switch language {
         case .enUS: return .enUS
+        case .nl: return .nl
         case .ptBR: return .ptBR
         case .tr: return .tr
         case .ru: return .ru
         case .es: return .es
         case .sk: return .sk
+        case .cs: return .cs
         case .de: return .de
         case .fr: return .fr
         case .it: return .it
@@ -33,6 +35,7 @@ extension FeatureStrings {
         case .uk: return .uk
         case .zhHans: return .zhHans
         case .zhTW, .zhHK: return .zhTW
+        case .ca: return .ca
         }
     }
 }
@@ -134,5 +137,26 @@ extension PowerRailFeatureStrings {
         gpuPower: "GPU 功率",
         railCaption: "供電軌",
         railNote: "供電軌讀數，並非晶片本身的精確功耗"
+    )
+
+    static let cs = PowerRailFeatureStrings(
+        cpuPower: "Příkon CPU",
+        gpuPower: "Příkon GPU",
+        railCaption: "Napájecí větev",
+        railNote: "Měření napájecí větve, ne přesná spotřeba samotného čipu"
+    )
+
+    static let nl = PowerRailFeatureStrings(
+        cpuPower: "CPU-vermogen",
+        gpuPower: "GPU-vermogen",
+        railCaption: "Voedingslijn",
+        railNote: "Meting van de voedingslijn, niet het exacte verbruik van de chip zelf"
+    )
+
+    static let ca = PowerRailFeatureStrings(
+        cpuPower: "Potència de la CPU",
+        gpuPower: "Potència de la GPU",
+        railCaption: "Línia d’alimentació",
+        railNote: "Lectura de la línia d’alimentació, no el consum exacte del xip"
     )
 }
