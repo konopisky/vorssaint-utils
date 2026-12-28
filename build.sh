@@ -504,6 +504,7 @@ if (( TEST )); then
         Sources/Vorssaint/Core/BluetoothSleepStrings.swift
         Sources/Vorssaint/Core/PermissionGuideStrings.swift
         Sources/Vorssaint/Core/FanBoostStrings.swift
+        Sources/Vorssaint/Core/PermissionSupport.swift
         Sources/Vorssaint/Core/FanControlStrings.swift
         Sources/Vorssaint/Core/ConnectedDevicesStrings.swift
         Sources/Vorssaint/Services/FanControl/FanControlSupport.swift
@@ -611,6 +612,7 @@ if (( TEST )); then
         Sources/Vorssaint/Services/DockClick/DockClickSupport.swift
         Sources/Vorssaint/Services/Finder/CutPasteProgressSupport.swift
         Sources/Vorssaint/Services/Finder/CutPastePrivilegeSupport.swift
+        Sources/Vorssaint/Services/Finder/FinderCutPasteKeySupport.swift
         Sources/Vorssaint/Services/Finder/FinderPasteImageSupport.swift
         Sources/Vorssaint/Services/MiddleClick/MiddleClickSupport.swift
         Sources/Vorssaint/Services/MouseNavigation/MouseNavigationSupport.swift
@@ -736,7 +738,8 @@ if (( TEST )); then
     )
     TEST_SWIFT_FLAGS=(-Onone -incremental -enable-batch-mode -module-name VorssaintTests
         -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}"
-        "${VM_STATISTICS_COMPAT_FLAGS[@]}" "${CORE_AUDIO_TAP_FLAGS[@]}" "${GIF_CODEC_FLAGS[@]}")
+        "${VM_STATISTICS_COMPAT_FLAGS[@]}" "${HID_EVENT_SYSTEM_FLAGS[@]}"
+        "${CORE_AUDIO_TAP_FLAGS[@]}" "${GIF_CODEC_FLAGS[@]}")
     if (( REUSE_TESTS )); then
         require_current_test_runner
     else
@@ -748,7 +751,7 @@ if (( TEST )); then
             print -r -- "swiftc $(command -v swiftc) $(xcrun -f swiftc)"
             swiftc --version 2>&1
             cat "$SDK/SDKSettings.json"
-            find Sources/VMStatisticsCompat Sources/CoreAudioTapCompat Sources/RecorderGIFCodec/include \
+            find Sources/VMStatisticsCompat Sources/HIDEventSystem Sources/CoreAudioTapCompat Sources/RecorderGIFCodec/include \
                 Sources/RecorderGIFCodec/module.modulemap -type f -print0 \
                 | LC_ALL=C sort -z | xargs -0 shasum -a 256
         } | shasum -a 256 | cut -d ' ' -f 1)"

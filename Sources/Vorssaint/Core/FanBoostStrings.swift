@@ -23,11 +23,13 @@ extension FeatureStrings {
     static func fanBoost(_ language: AppLanguage) -> FanBoostFeatureStrings {
         switch language {
         case .enUS: return .enUS
+        case .nl: return .nl
         case .ptBR: return .ptBR
         case .tr: return .tr
         case .ru: return .ru
         case .es: return .es
         case .sk: return .sk
+        case .cs: return .cs
         case .de: return .de
         case .fr: return .fr
         case .it: return .it
@@ -36,6 +38,7 @@ extension FeatureStrings {
         case .uk: return .uk
         case .zhHans: return .zhHans
         case .zhTW, .zhHK: return .zhTW
+        case .ca: return .ca
         }
     }
 }
@@ -83,4 +86,13 @@ extension FanBoostFeatureStrings {
     static let zhTW = FanBoostFeatureStrings(
         startFormat: "全速運轉 %d 分鐘", running: "全速運轉",
         captionFormat: "讓風扇全速運轉 %d 分鐘，然後恢復系統控制。可以提前停止。")
+    static let cs = FanBoostFeatureStrings(
+        startFormat: "Plné otáčky na %d min", running: "Plné otáčky",
+        captionFormat: "Pustí ventilátory na %d minut na plné otáčky a pak je vrátí systému. Ukončit to můžete i dřív.")
+    static let nl = FanBoostFeatureStrings(
+        startFormat: "%d min op volle snelheid", running: "Volle snelheid",
+        captionFormat: "Laat de ventilatoren %d minuten op volle snelheid draaien en geeft ze daarna terug aan het systeem. Je kunt eerder stoppen.")
+    static let ca = FanBoostFeatureStrings(
+        startFormat: "Velocitat màxima durant %d min", running: "Velocitat màxima",
+        captionFormat: "Fa girar els ventiladors a la velocitat màxima durant %d minuts i després els retorna al control del sistema. Pots aturar-ho abans.")
 }
